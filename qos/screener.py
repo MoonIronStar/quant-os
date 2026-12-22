@@ -21,6 +21,8 @@ def screen(stocks, asof, cfg):
     """返回 [(symbol, score, metrics)]，分数 0~100，从高到低。"""
     rows = []
     for symbol, stock in stocks.items():
+        if not stock.member(asof):
+            continue  # 那天还不是（或已经不是）指数成分
         metrics = stock.metrics(asof)
         if metrics and passes(metrics, cfg["filters"]):
             rows.append((symbol, metrics))

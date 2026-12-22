@@ -9,6 +9,10 @@ from . import strategy
 from .screener import screen
 
 
+# 指数股票池里，这么多天没有行情就当退市（停牌很少超过这个长度）。
+STALE_DAYS = 10
+
+
 def new_account(cash):
     return {"cash": float(cash), "positions": {}, "orders": [], "trades": [], "peak": float(cash),
             "halt_until": "", "cooldown": {}, "equity": [], "asof": ""}
@@ -127,8 +131,11 @@ def step(account, stocks, day, cfg):
             "risk": fill - stop, "fee": commission(order["qty"], cfg["costs"])}
 
     for symbol, pos in list(account["positions"].items()):
-        bar = stocks[symbol].bar(day)
+        stock = stocks[symbol]
+        bar = stock.bar(day)
         if bar is None:
+            if stock.spans is not None and stock.dates and later(stock.dates[-1], STALE_DAYS) < day:
+                _close_position(account, symbol, stock.closes[-1] * (1 - slip), day, "delisted", cfg)
             continue
         open_, _, low, close = bar
         if low <= pos["stop"]:

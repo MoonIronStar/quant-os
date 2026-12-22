@@ -76,6 +76,8 @@ def validate(cfg: dict) -> dict:
     unknown = set(cfg) - set(DEFAULT)
     if unknown:
         raise ValueError("配置里有不认识的项：%s" % ", ".join(sorted(unknown)))
+    if isinstance(cfg["universe"], str) and cfg["universe"] != "sp500":
+        raise ValueError('universe 要么是代码列表，要么是 "sp500"（历史成分）')
     risk = cfg["risk"]
     unknown = set(risk) - set(DEFAULT["risk"])
     if unknown:

@@ -67,7 +67,7 @@ def segments(dates, start=None, end=None, splits=()):
 def _run_all(stocks, benchmark, rules, start, end):
     """每套规则用全新的 Stock（缓存不串），结果和单独跑 backtest 一致。"""
     def fresh(s):
-        return Stock(s.symbol, s.bars, s.facts, s.splits)
+        return Stock(s.symbol, s.bars, s.facts, s.splits, s.spans)
 
     rows, bench = [], None
     for name, cfg in rules:

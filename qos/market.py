@@ -2,17 +2,22 @@
 from bisect import bisect_right
 
 from . import fundamentals, indicators
+from .data import sp500
 
 
 class Stock:
-    def __init__(self, symbol, bars, facts=(), splits=()):
+    def __init__(self, symbol, bars, facts=(), splits=(), spans=None):
         self.symbol = symbol
         self.bars = bars
         self.facts = list(facts)
         self.splits = list(splits)
+        self.spans = spans  # 指数成分区间 [[起, 止)]；None 表示固定股票池，一直算
         self.dates = [b.date for b in bars]
         self.closes = [b.adj for b in bars]
         self._cache = {}
+
+    def member(self, asof):
+        return self.spans is None or sp500.is_member(self.spans, asof)
 
     def index(self, asof):
         return bisect_right(self.dates, asof) - 1
