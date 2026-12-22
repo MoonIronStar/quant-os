@@ -2,21 +2,37 @@
 import argparse
 import json
 import sys
+from datetime import date, timedelta
 
 from . import backtest, compare, config, live, report
-from .data import demo, prices, sec
+from .data import demo, prices, sec, sp500
 from .market import Stock
 from .screener import screen
 from .store import Store
 
 
 def load_market(store, cfg):
-    def one(symbol):
+    def one(symbol, spans=None):
         bars = store.bars(symbol)
         if not bars:
             raise ValueError("没有 %s 的行情，先运行 update" % symbol)
-        return Stock(symbol, bars, store.facts(symbol), store.splits(symbol))
-    return {s: one(s) for s in cfg["universe"]}, one(cfg["benchmark"])
+        return Stock(symbol, bars, store.facts(symbol), store.splits(symbol), spans)
+
+    if cfg["universe"] != "sp500":
+        return {s: one(s) for s in cfg["universe"]}, one(cfg["benchmark"])
+    members = store.get("sp500")
+    if not members:
+        raise ValueError("没有指数成分数据，先运行 update")
+    stocks = {s: one(s, spans) for s, spans in sp500.spans_by_symbol(members["chains"]).items()
+              if store.bars(s)}
+    return stocks, one(cfg["benchmark"])
+
+
+def pool_notes(store, cfg, stocks, days, full=False):
+    """股票池这一项的偏差说明：固定名单有幸存者偏差；历史成分要说明缺了多少。"""
+    if cfg["universe"] != "sp500":
+        return [report.FIXED_POOL]
+    return sp500.notes(sp500.coverage(store.get("sp500"), stocks, days), full)
 
 
 def cmd_init(args, cfg, store):
@@ -28,7 +44,62 @@ def cmd_init(args, cfg, store):
         print("已生成配置：%s" % path)
 
 
+def update_sp500(args, cfg, store):
+    """成分表 → 每家公司的行情和财报。已离开指数又查不到的记为缺失；在册的查不到算失败。"""
+    chains = sp500.parse(*sp500.download())
+    since = (date.today() - timedelta(days=365 * args.years)).isoformat()
+    if len(chains) > 100:  # 测试用的小数据不查总数
+        sp500.check_current(chains)
+    chains = [c for c in chains if not c["spans"][-1][1] or c["spans"][-1][1] > since]
+    cik = None if args.no_fundamentals else sec.ticker_map()
+    store.save_prices(cfg["benchmark"], *prices.fetch_yahoo(cfg["benchmark"], args.years))
+    old = store.get("sp500_names", {})
+    names, failed = {}, []
+    symbols = sorted({c["symbol"] for c in chains})
+    current = {c["symbol"] for c in chains if not c["spans"][-1][1]}
+    for i, symbol in enumerate(symbols, 1):
+        try:
+            meta = {}
+            try:
+                bars, splits = prices.fetch_yahoo(symbol, args.years, meta=meta)
+            except OSError as exc:
+                if getattr(exc, "code", None) != 404:
+                    raise
+                bars = []
+            if bars:
+                store.save_prices(symbol, bars, splits)
+                names[symbol] = [meta.get("longName") or meta.get("shortName"),
+                                 meta.get("instrumentType")]
+                if cik and symbol in cik:
+                    try:
+                        store.save_facts(symbol, sec.fetch_facts(cik[symbol]))
+                    except OSError as exc:  # 已离开指数的公司可能撤了财报记录，会在报告里列为没财报
+                        if getattr(exc, "code", None) != 404 or symbol in current:
+                            raise
+            elif symbol in current:
+                raise ValueError("没有行情")
+            elif symbol in old:
+                names[symbol] = old[symbol]  # 以前拿到过，退市后沿用旧数据
+        except Exception as exc:
+            failed.append(symbol)
+            if symbol in old:
+                names[symbol] = old[symbol]
+            print("  %s ✗ %s" % (symbol, exc))
+        if i % 50 == 0 or i == len(symbols):
+            print("  %d / %d" % (i, len(symbols)), flush=True)
+    for c in chains:
+        c["ok"] = c["symbol"] in names and sp500.same_company(c, *names[c["symbol"]])
+    store.put("sp500_names", names)
+    store.put("sp500", {"chains": chains})
+    lost = [c for c in chains if not c["ok"]]
+    print("指数成分 %d 家，其中 %d 家没有可用行情（退市，或代码已换主人）。" % (len(chains), len(lost)))
+    if failed:
+        raise ValueError("更新失败：%s（旧数据保留，出计划前请重试）" % " ".join(failed))
+
+
 def cmd_update(args, cfg, store):
+    if cfg["universe"] == "sp500":
+        return update_sp500(args, cfg, store)
     failed = []
     cik = None if args.no_fundamentals else sec.ticker_map()
     for symbol in [cfg["benchmark"]] + cfg["universe"]:
@@ -56,7 +127,8 @@ def cmd_screen(args, cfg, store):
     stocks, bench = load_market(store, cfg)
     asof = args.date or bench.dates[-1]
     rows = screen(stocks, asof, cfg["screen"])
-    print("%s 通过筛选 %d / %d" % (asof, len(rows), len(stocks)))
+    pool = sum(1 for s in stocks.values() if s.member(asof))
+    print("%s 通过筛选 %d / %d" % (asof, len(rows), pool))
 
     def show(value, scale=1.0):
         return "—" if value is None else "%.1f" % (value * scale)
@@ -72,6 +144,8 @@ def cmd_backtest(args, cfg, store):
     result = backtest.run(stocks, bench, cfg, args.start, args.end)
     for line in report.stats_lines(result["stats"], result["benchmark_stats"]):
         print(" ", line)
+    days = [d for d, _ in result["account"]["equity"]]
+    caveats = report.CAVEATS[1:]
     columns = [("策略", result["stats"]), ("基准", result["benchmark_stats"])]
     print("  分年收益（首尾年份可能不满一年）：")
     for year, ours, theirs in report.yearly_table(columns)[1:]:
@@ -79,8 +153,9 @@ def cmd_backtest(args, cfg, store):
     out = config.home() / "backtest.html"
     out.write_text(report.html_report(
         "回测报告", result["stats"], result["account"]["trades"], result["account"]["equity"],
-        result["benchmark"], result["benchmark_stats"], report.CAVEATS), encoding="utf-8")
-    for note in report.CAVEATS:
+        result["benchmark"], result["benchmark_stats"],
+        pool_notes(store, cfg, stocks, days, full=True) + caveats), encoding="utf-8")
+    for note in pool_notes(store, cfg, stocks, days) + caveats:
         print("  注意：" + note)
     print("报告：%s" % out)
 
@@ -97,16 +172,21 @@ def cmd_compare(args, cfg, store):
         folds = compare.walk_forward(stocks, bench, rules, args.split, args.start, args.end,
                                      args.pick)
         notes = report.COMPARE_CAVEATS + report.SPLIT_CAVEATS
+        first, last = folds[0]["train"]["start"], folds[-1]["test"]["end"]
     else:
         whole = compare.full(stocks, bench, rules, args.start, args.end)
         notes = report.COMPARE_CAVEATS + [
             "这是全区间对比。从里面挑最好的就是事后诸葛，要用 --split 做样本外检验。"]
+        first, last = whole["start"], whole["end"]
+    days = [d for d in bench.dates if first <= d <= last]
+    full_notes = pool_notes(store, cfg, stocks, days, full=True) + notes
+    notes = pool_notes(store, cfg, stocks, days) + notes
     for line in report.compare_text(folds, whole, args.pick):
         print(line)
     for note in notes:
         print("注意：" + note)
     out = config.home() / "compare.html"
-    out.write_text(report.compare_report(folds, whole, args.pick, notes), encoding="utf-8")
+    out.write_text(report.compare_report(folds, whole, args.pick, full_notes), encoding="utf-8")
     print("报告：%s" % out)
 
 
