@@ -9,14 +9,32 @@ def run(stocks, benchmark, cfg, start=None, end=None):
     if len(days) < 2:
         raise ValueError("区间内没有足够行情")
     account = engine.new_account(cfg["initial_cash"])
+    invested = 0.0
     for day in days:
         engine.step(account, stocks, day, cfg)
+        value = account["equity"][-1][1]
+        invested += 1 - account["cash"] / value
         account["orders"] = engine.decide(account, stocks, benchmark, day, cfg)
     base = benchmark.close(days[0])
     bench = [[d, cfg["initial_cash"] * benchmark.close(d) / base] for d in days]
-    return {"account": account, "benchmark": bench,
-            "stats": stats(account["equity"], account["trades"]),
-            "benchmark_stats": stats(bench, [])}
+    ours = stats(account["equity"], account["trades"])
+    ours["exposure"] = invested / len(days)  # 每天收盘持仓市值占净值的比例，取平均
+    theirs = stats(bench, [])
+    theirs["exposure"] = 1.0
+    return {"account": account, "benchmark": bench, "stats": ours, "benchmark_stats": theirs}
+
+
+def yearly(curve):
+    """[[年份, 收益]]。首尾年份可能不满一整年。"""
+    out, base, last = [], curve[0][1], curve[0][1]
+    for day, value in curve:
+        if out and out[-1][0] != day[:4]:
+            base = last
+        if not out or out[-1][0] != day[:4]:
+            out.append([day[:4], 0.0])
+        out[-1][1] = value / base - 1
+        last = value
+    return out
 
 
 def stats(curve, trades):
@@ -33,7 +51,8 @@ def stats(curve, trades):
             worst = max(worst, 1 - v / peak)
         out.update(total_return=values[-1] / values[0] - 1,
                    max_drawdown=worst,
-                   sharpe=mean / sd * math.sqrt(252) if sd else 0.0)
+                   sharpe=mean / sd * math.sqrt(252) if sd else 0.0,
+                   yearly=yearly(curve))
         if years >= 0.5:  # 太短的区间年化没有意义
             out["cagr"] = (values[-1] / values[0]) ** (1 / years) - 1
     if trades:
