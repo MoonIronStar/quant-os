@@ -1,7 +1,7 @@
 import copy
 import tempfile
 import unittest
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
 from qos import backtest, config, engine, fundamentals, indicators, live, strategy
@@ -146,6 +146,33 @@ class Fundamentals(unittest.TestCase):
         value = fundamentals.ttm(facts, "eps", "2023-09-01", splits=[("2023-06-01", 4)],
                                  per_share=True)
         self.assertEqual(value, 2)
+
+    def stock(self, facts, start, end):
+        first, last = date.fromisoformat(start), date.fromisoformat(end)
+        days = [(first + timedelta(n)).isoformat() for n in range((last - first).days + 1)]
+        return Stock("X", bars([(d, 10, 10, 10, 10) for d in days]), facts)
+
+    def test_cached_growth_does_not_depend_on_first_call(self):
+        # 2023-12-31 那天起，上年年报才进入"一年前"的窗口；同月更早的调用不能把结果带过来。
+        facts = [self.fact("2022-01-01", "2022-12-31", "2023-02-01", 100),
+                 self.fact("2023-01-01", "2023-12-31", "2023-12-01", 150)]
+        stock = self.stock(facts, "2023-12-01", "2023-12-31")
+        self.assertIsNone(stock.metrics("2023-12-30")["revenue_growth"])
+        self.assertAlmostEqual(stock.metrics("2023-12-31")["revenue_growth"], 0.5)
+
+    def test_cached_values_expire_on_the_right_day(self):
+        facts = [self.fact("2022-01-01", "2022-12-31", "2023-02-01", 100)]
+        stock = self.stock(facts, "2024-04-01", "2024-04-30")
+        self.assertEqual(stock.metrics("2024-04-04")["revenue_ttm"], 100)
+        self.assertIsNone(stock.metrics("2024-04-05")["revenue_ttm"])
+
+    def test_cache_matches_direct_snapshot_every_day(self):
+        facts = demo.facts(3)
+        stock = self.stock(facts, "2018-01-01", "2023-12-31")
+        wrong = [d for d in stock.dates
+                 if any(stock.metrics(d)[k] != v
+                        for k, v in fundamentals.snapshot(facts, (), d).items())]
+        self.assertEqual(wrong, [])
 
     def test_sec_parse(self):
         item = {"start": "2022-01-01", "end": "2022-12-31", "filed": "2023-02-01", "val": 5,
