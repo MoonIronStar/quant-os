@@ -57,6 +57,21 @@ def latest(facts, metric, asof):
     return max(items, key=lambda f: f["end"])["val"] if items else None
 
 
+def change_dates(facts):
+    """snapshot 的结果可能发生变化的日期（升序），两个相邻日期之间恒定，可据此缓存。
+
+    改动 _known、ttm、snapshot 里任何依赖 asof 的条件时，这里要一起改。
+    """
+    days = {_d(f["filed"]) + timedelta(days=1) for f in facts}  # 申报次日起可见
+    for end in {_d(f["end"]) for f in facts}:
+        days.update(end + timedelta(days=n) for n in (
+            365,        # 进入“一年前”的窗口
+            461,        # 年报过期
+            365 + 461,  # 在“一年前”口径下过期
+        ))
+    return sorted(d.isoformat() for d in days)
+
+
 def snapshot(facts, splits, asof):
     year_ago = (_d(asof) - timedelta(days=365)).isoformat()
     rev = ttm(facts, "revenue", asof)

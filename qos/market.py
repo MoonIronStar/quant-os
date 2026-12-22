@@ -1,5 +1,5 @@
 """单只股票的视图：复权价、周/月线和指标缓存。所有查询都带 asof，看不到未来。"""
-from bisect import bisect_left, bisect_right
+from bisect import bisect_right
 
 from . import fundamentals, indicators
 
@@ -13,7 +13,6 @@ class Stock:
         self.dates = [b.date for b in bars]
         self.closes = [b.adj for b in bars]
         self._cache = {}
-        self._filed = sorted(f["filed"] for f in self.facts)
 
     def index(self, asof):
         return bisect_right(self.dates, asof) - 1
@@ -68,8 +67,8 @@ class Stock:
         out = {}
         if i < 0:
             return out
-        known = bisect_left(self._filed, asof)
-        out.update(self._once(("snap", known, asof[:7]),
+        changes = self._once("changes", lambda: fundamentals.change_dates(self.facts))
+        out.update(self._once(("snap", bisect_right(changes, asof)),
                               lambda: fundamentals.snapshot(self.facts, self.splits, asof)))
         eps, rev, ni = out.get("eps_ttm"), out.get("revenue_ttm"), out.get("net_income_ttm")
         price = self.bars[i].close  # 拆股调整后的价格，与 eps_ttm 同一股本口径
