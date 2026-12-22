@@ -1,0 +1,146 @@
+"""唯一的决策与记账逻辑。回测、模拟盘、实盘计划都走这里，避免“回测一套、实盘另一套”。
+
+账户状态是一个可以直接存成 JSON 的 dict。
+"""
+import math
+from datetime import date, timedelta
+
+from . import strategy
+from .screener import screen
+
+
+def new_account(cash):
+    return {"cash": float(cash), "positions": {}, "orders": [], "trades": [], "peak": float(cash),
+            "halt_until": "", "cooldown": {}, "equity": [], "asof": ""}
+
+
+def later(day, days):
+    return (date.fromisoformat(day) + timedelta(days=days)).isoformat()
+
+
+def commission(qty, costs):
+    return max(costs["min_commission"], qty * costs["per_share"])
+
+
+def equity(account, stocks, asof):
+    return account["cash"] + sum(
+        p["qty"] * (stocks[s].close(asof) or p["entry"]) for s, p in account["positions"].items())
+
+
+def check_drawdown(account, value, day, cfg):
+    account["peak"] = max(account["peak"], value)
+    if value < account["peak"] * (1 - cfg["risk"]["max_drawdown"]) and day >= account["halt_until"]:
+        account["halt_until"] = later(day, cfg["risk"]["halt_days"])
+        account["peak"] = value  # 熔断结束后从新基准计算
+
+
+def decide(account, stocks, benchmark, asof, cfg):
+    """按 asof 收盘后的信息给出下一个交易日的订单。只读账户，不改账户。"""
+    risk, rules = cfg["risk"], cfg["strategy"]
+    actions, leaving = [], set()
+    for symbol, pos in sorted(account["positions"].items()):
+        if symbol not in stocks:
+            raise ValueError("持仓 %s 不在股票池里，没法管理它：先加回 universe" % symbol)
+        stock = stocks[symbol]
+        price = stock.close(asof)
+        reason = None
+        if price <= pos["stop"]:
+            reason = "stop"
+        elif strategy.should_exit(rules, stock, asof):
+            reason = "signal"
+        if reason:
+            leaving.add(symbol)
+            actions.append({"side": "SELL", "symbol": symbol, "qty": pos["qty"], "reason": reason,
+                            "price": price})
+
+    if asof < account["halt_until"]:
+        return actions
+    if cfg.get("regime") and strategy.evaluate(cfg["regime"], benchmark, asof) is not True:
+        return actions
+
+    held = set(account["positions"])
+    slots = risk["max_positions"] - len(held - leaving)
+    if slots <= 0:
+        return actions
+    value = equity(account, stocks, asof)
+    cash = account["cash"] + sum(a["qty"] * a["price"] for a in actions)
+    candidates = {s: st for s, st in stocks.items()
+                  if s not in held and account["cooldown"].get(s, "") <= asof and st.bar(asof)}
+    for symbol, score, _ in screen(candidates, asof, cfg["screen"])[:cfg["screen"]["top_n"]]:
+        if slots <= 0:
+            break
+        stock = stocks[symbol]
+        if not strategy.should_enter(rules, stock, asof) or strategy.should_exit(rules, stock, asof):
+            continue
+        price = stock.close(asof)
+        limit = price * (1 + risk["max_chase"])
+        by_risk = value * risk["risk_per_trade"] / (price * risk["stop_pct"])
+        by_cap = value * risk["max_position"] / limit
+        by_cash = (cash - cfg["costs"]["min_commission"]) / (limit * 1.005)
+        qty = math.floor(min(by_risk, by_cap, by_cash))
+        if qty < 1:
+            continue
+        cash -= qty * limit
+        slots -= 1
+        actions.append({"side": "BUY", "symbol": symbol, "qty": qty, "reason": "entry",
+                        "price": price, "limit": limit, "score": score,
+                        "stop": price * (1 - risk["stop_pct"])})
+    return actions
+
+
+def _close_position(account, symbol, price, day, reason, cfg):
+    pos = account["positions"].pop(symbol)
+    fee = commission(pos["qty"], cfg["costs"])
+    account["cash"] += pos["qty"] * price - fee
+    pnl = (price - pos["entry"]) * pos["qty"] - fee - pos["fee"]
+    account["trades"].append({
+        "symbol": symbol, "qty": pos["qty"], "entry_date": pos["date"], "entry": pos["entry"],
+        "exit_date": day, "exit": price, "reason": reason, "pnl": pnl,
+        "r": pnl / (pos["qty"] * pos["risk"]), "note": ""})
+    if reason == "stop":
+        account["cooldown"][symbol] = later(day, cfg["risk"]["reentry_days"])
+
+
+def step(account, stocks, day, cfg):
+    """推进一个交易日：成交挂单 → 执行止损 → 上移止损 → 记净值与熔断。"""
+    slip = cfg["costs"]["slippage_bps"] / 10000.0
+    orders, account["orders"] = account["orders"], []
+    for order in sorted(orders, key=lambda o: o["side"] != "SELL"):
+        symbol = order["symbol"]
+        bar = stocks[symbol].bar(day)
+        if bar is None:
+            if order["side"] == "SELL":
+                account["orders"].append(order)  # 停牌：卖单保留
+            continue
+        if order["side"] == "SELL":
+            if symbol in account["positions"]:
+                _close_position(account, symbol, bar[0] * (1 - slip), day, order["reason"], cfg)
+            continue
+        fill = bar[0] * (1 + slip)
+        cost = order["qty"] * fill + commission(order["qty"], cfg["costs"])
+        if fill > order["limit"] or cost > account["cash"] or symbol in account["positions"]:
+            continue  # 高开超过追价上限就放弃
+        stop = fill * (1 - cfg["risk"]["stop_pct"])
+        account["cash"] -= cost
+        account["positions"][symbol] = {
+            "qty": order["qty"], "entry": fill, "date": day, "stop": stop, "high": fill,
+            "risk": fill - stop, "fee": commission(order["qty"], cfg["costs"])}
+
+    for symbol, pos in list(account["positions"].items()):
+        bar = stocks[symbol].bar(day)
+        if bar is None:
+            continue
+        open_, _, low, close = bar
+        if low <= pos["stop"]:
+            # 跳空低开时只能按开盘价成交，不假设能在止损价卖出。
+            _close_position(account, symbol, min(open_, pos["stop"]) * (1 - slip), day, "stop", cfg)
+            continue
+        pos["high"] = max(pos["high"], close)
+        trailing = cfg["risk"].get("trailing_pct")
+        if trailing:
+            pos["stop"] = max(pos["stop"], pos["high"] * (1 - trailing))
+
+    value = equity(account, stocks, day)
+    check_drawdown(account, value, day, cfg)
+    account["equity"].append([day, value])
+    account["asof"] = day

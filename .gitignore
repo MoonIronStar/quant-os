@@ -1,0 +1,12 @@
+__pycache__/
+*.py[cod]
+.venv/
+*.db
+*.sqlite
+.env
+config.json
+*.html
+*.csv
+reports/
+.quant-os/
+.DS_Store
