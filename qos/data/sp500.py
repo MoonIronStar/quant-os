@@ -139,7 +139,7 @@ def notes(cov, full=False):
             "" if len(shown) == len(cov["missing"]) else " 等，完整名单见 HTML 报告"))
     if cov["no_facts"]:
         shown = cov["no_facts"] if full else cov["no_facts"][:10]
-        out.append("%d 只有行情但没有财报，会被财报条件排除：%s%s" % (
+        out.append("%d 只股票有行情但没有财报，会被财报条件排除：%s%s" % (
             len(cov["no_facts"]), "、".join(shown),
             "" if len(shown) == len(cov["no_facts"]) else " 等"))
     return out
