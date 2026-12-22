@@ -3,7 +3,7 @@ import argparse
 import json
 import sys
 
-from . import backtest, config, live, report
+from . import backtest, compare, config, live, report
 from .data import demo, prices, sec
 from .market import Stock
 from .screener import screen
@@ -72,12 +72,41 @@ def cmd_backtest(args, cfg, store):
     result = backtest.run(stocks, bench, cfg, args.start, args.end)
     for line in report.stats_lines(result["stats"], result["benchmark_stats"]):
         print(" ", line)
+    columns = [("策略", result["stats"]), ("基准", result["benchmark_stats"])]
+    print("  分年收益（首尾年份可能不满一年）：")
+    for year, ours, theirs in report.yearly_table(columns)[1:]:
+        print("    %s  %7s（基准 %s）" % (year, ours, theirs))
     out = config.home() / "backtest.html"
     out.write_text(report.html_report(
         "回测报告", result["stats"], result["account"]["trades"], result["account"]["equity"],
         result["benchmark"], result["benchmark_stats"], report.CAVEATS), encoding="utf-8")
     for note in report.CAVEATS:
         print("  注意：" + note)
+    print("报告：%s" % out)
+
+
+def cmd_compare(args, cfg, store):
+    overrides = None
+    if args.variants:
+        with open(args.variants, encoding="utf-8") as fh:
+            overrides = json.load(fh)
+    rules = compare.variants(cfg, overrides)
+    stocks, bench = load_market(store, cfg)
+    folds = whole = None
+    if args.split:
+        folds = compare.walk_forward(stocks, bench, rules, args.split, args.start, args.end,
+                                     args.pick)
+        notes = report.COMPARE_CAVEATS + report.SPLIT_CAVEATS
+    else:
+        whole = compare.full(stocks, bench, rules, args.start, args.end)
+        notes = report.COMPARE_CAVEATS + [
+            "这是全区间对比。从里面挑最好的就是事后诸葛，要用 --split 做样本外检验。"]
+    for line in report.compare_text(folds, whole, args.pick):
+        print(line)
+    for note in notes:
+        print("注意：" + note)
+    out = config.home() / "compare.html"
+    out.write_text(report.compare_report(folds, whole, args.pick, notes), encoding="utf-8")
     print("报告：%s" % out)
 
 
@@ -206,6 +235,13 @@ def build_parser():
     p = add("backtest", cmd_backtest, "回测")
     p.add_argument("--start")
     p.add_argument("--end")
+    p = add("compare", cmd_compare, "多套规则对比；--split 做样本外检验")
+    p.add_argument("--start")
+    p.add_argument("--end")
+    p.add_argument("--split", action="append", default=[],
+                   help="分段日期 YYYY-MM-DD，之前挑规则、之后检验；可重复给多个")
+    p.add_argument("--pick", choices=sorted(compare.PICKS), default="sharpe", help="训练段按什么挑")
+    p.add_argument("--variants", help="自定义规则 JSON：{名字: {strategy/regime/screen}}")
     add("plan", cmd_plan, "生成买卖计划").add_argument("--broker", choices=["paper", "ib"], default="paper")
     add("approve", cmd_approve, "确认并执行计划").add_argument("plan_id", type=int)
     p = add("skip", cmd_skip, "不执行计划并写下原因")
