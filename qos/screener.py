@@ -1,5 +1,13 @@
 """筛选器：硬条件过滤，再按加权百分位排名。"""
 
+# 能用来过滤和排名的字段。
+FIELDS = (
+    "revenue_ttm", "net_income_ttm", "eps_ttm", "revenue_growth", "earnings_growth", "net_margin",
+    "roe", "debt_to_equity", "price", "pe", "ps", "market_cap", "momentum_6m", "momentum_12m",
+    "momentum_12_1", "dist_52w_high", "avg_dollar_volume", "rs_6m", "rs_12m", "volatility_3m",
+    "pe_percentile",
+)
+
 OPS = {
     ">": lambda a, b: a > b,
     ">=": lambda a, b: a >= b,

@@ -67,11 +67,6 @@ class Stock:
             i += 1
         return i
 
-    def value_at(self, timeframe, i, asof):
-        """第 i 根在 asof 时的收盘价。"""
-        ends, closes = self.frame(timeframe)
-        return closes[i] if ends[i] <= asof else self.close(asof)
-
     def series(self, kind, period, timeframe):
         fn = indicators.ema if kind == "ema" else indicators.sma
         return self._once((kind, period, timeframe), lambda: fn(self.frame(timeframe)[1], period))

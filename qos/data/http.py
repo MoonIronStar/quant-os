@@ -1,4 +1,5 @@
 """带节流和退避的 GET：被限流（429）时按节奏重试，不无限打。"""
+import http.client
 import time
 import urllib.request
 
@@ -29,9 +30,11 @@ def fetch(req, gap=0.0, timeout=30, waits=WAITS):
         try:
             with urllib.request.urlopen(req, timeout=timeout) as resp:
                 return resp.read(), resp.headers.get("Content-Encoding")
-        except OSError as exc:
+        except (OSError, http.client.HTTPException) as exc:
+            if not isinstance(exc, OSError):  # 下到一半断了，按网络错误处理
+                exc = ConnectionError("响应不完整：%s" % exc)
             code = getattr(exc, "code", None)
             permanent = code is not None and 400 <= code < 500 and code != 429
             if permanent or attempt == len(waits):
-                raise
+                raise exc
             time.sleep(max(waits[attempt], _retry_after(exc)))

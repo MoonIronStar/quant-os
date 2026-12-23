@@ -1,8 +1,12 @@
 """配置：默认值 + 用户的 ~/.quant-os/config.json。个人策略不进公开仓库。"""
 import copy
+import inspect
 import json
 import os
 from pathlib import Path
+
+from . import strategy
+from .screener import FIELDS, OPS
 
 DEFAULT = {
     "universe": [
@@ -79,16 +83,85 @@ def merge(base: dict, override: dict) -> dict:
     return out
 
 
+def _number(value):
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
+def _whole(value, least):
+    return isinstance(value, int) and not isinstance(value, bool) and value >= least
+
+
+def _check(ok, message):
+    if not ok:
+        raise ValueError(message)
+
+
+def _check_rule(rule, where):
+    _check(isinstance(rule, dict) and rule.get("type") in strategy.SIGNALS,
+           "%s 里有未知条件 %r，可用：%s" % (where, rule, ", ".join(sorted(strategy.SIGNALS))))
+    params = {k: v for k, v in rule.items() if k != "type" and not k.startswith("_")}
+    try:
+        inspect.signature(strategy.SIGNALS[rule["type"]]).bind(None, None, **params)
+    except TypeError as exc:
+        raise ValueError("%s 的 %s 参数不对：%s" % (where, rule["type"], exc))
+    for key, value in params.items():
+        if key == "timeframe":
+            _check(value in ("D", "W", "M"), "%s 的 timeframe 只能是 D/W/M" % where)
+        else:
+            _check(_whole(value, 1), "%s 的 %s 必须是正整数" % (where, key))
+
+
+def _check_screen(screen):
+    _check(_whole(screen["top_n"], 1), "screen.top_n 必须是正整数")
+    for f in screen["filters"]:
+        _check(f.get("field") in FIELDS, "screen.filters 里有不认识的字段 %r" % f.get("field"))
+        _check(f.get("op") in OPS, "screen.filters 里有不认识的比较符 %r" % f.get("op"))
+        value = f.get("value")
+        if f["op"] == "between":
+            ok = isinstance(value, list) and len(value) == 2 and all(map(_number, value))
+        else:
+            ok = _number(value)
+        _check(ok, "screen.filters 的 %s 取值不对：%r" % (f["field"], value))
+    for r in screen["rank"]:
+        _check(r.get("field") in FIELDS, "screen.rank 里有不认识的字段 %r" % r.get("field"))
+        _check(_number(r.get("weight")) and r["weight"] >= 0 and isinstance(r.get("higher"), bool),
+               "screen.rank 的 %s 要有非负的 weight 和 true/false 的 higher" % r["field"])
+
+
 def validate(cfg: dict) -> dict:
     unknown = set(cfg) - set(DEFAULT)
     if unknown:
         raise ValueError("配置里有不认识的项：%s" % ", ".join(sorted(unknown)))
-    if isinstance(cfg["universe"], str) and cfg["universe"] != "sp500":
-        raise ValueError('universe 要么是代码列表，要么是 "sp500"（历史成分）')
+    for key, default in DEFAULT.items():
+        if not isinstance(default, dict) or key == "regime":
+            continue
+        _check(isinstance(cfg[key], dict), "%s 要写成 {…}" % key)
+        unknown = {k for k in cfg[key] if not k.startswith("_")} - set(default)
+        _check(not unknown, "%s 里有不认识的项：%s" % (key, ", ".join(sorted(unknown))))
+    universe = cfg["universe"]
+    if isinstance(universe, str):
+        _check(universe == "sp500", 'universe 要么是代码列表，要么是 "sp500"（历史成分）')
+    else:
+        _check(isinstance(universe, list) and universe and all(isinstance(s, str) for s in universe),
+               "universe 不能为空，每项是一个代码")
+    _check(isinstance(cfg["ib"]["allow_live"], bool), "ib.allow_live 只能写 true 或 false（不带引号）")
+    notify = cfg["notify"]
+    _check(isinstance(notify["detail"], bool), "notify.detail 只能写 true 或 false")
+    _check(isinstance(notify["url"], str), "notify.url 要是字符串")
+    command = notify["command"]
+    _check(isinstance(command, list) and all(isinstance(c, str) for c in command),
+           'notify.command 要写成列表，如 ["notify-send", "quant-os"]')
+    _check(_number(cfg["initial_cash"]) and cfg["initial_cash"] > 0, "initial_cash 必须大于 0")
+    for key, value in cfg["costs"].items():
+        _check(key.startswith("_") or _number(value) and value >= 0, "costs.%s 不能为负" % key)
+    for key, value in cfg["risk"].items():
+        _check(key.startswith("_") or value is None or _number(value), "risk.%s 要是数字" % key)
+    for key in ("risk_per_trade", "stop_pct", "max_position", "max_chase", "max_drawdown"):
+        _check(_number(cfg["risk"][key]), "risk.%s 要是数字" % key)
+    for key in ("halt_days", "reentry_days"):
+        _check(_whole(cfg["risk"][key], 0), "risk.%s 必须是非负整数" % key)
+    _check_screen(cfg["screen"])
     risk = cfg["risk"]
-    unknown = set(risk) - set(DEFAULT["risk"])
-    if unknown:
-        raise ValueError("risk 里有不认识的项：%s" % ", ".join(sorted(unknown)))
     if not 0 < risk["stop_pct"] < 0.5:
         raise ValueError("risk.stop_pct 必须在 0 和 0.5 之间：不允许没有止损")
     if not 0 < risk["risk_per_trade"] <= 0.05:
@@ -98,7 +171,7 @@ def validate(cfg: dict) -> dict:
     trailing = risk["trailing_pct"]
     if trailing is not None and not 0 < trailing < 1:
         raise ValueError("risk.trailing_pct 必须在 0 和 1 之间，或设为 null 关闭")
-    if not isinstance(risk["max_positions"], int) or risk["max_positions"] < 1:
+    if not _whole(risk["max_positions"], 1):
         raise ValueError("risk.max_positions 必须是正整数")
     if not 0 <= risk["max_chase"] < 0.5:
         raise ValueError("risk.max_chase 必须在 0 和 0.5 之间")
@@ -109,8 +182,13 @@ def validate(cfg: dict) -> dict:
             raise ValueError("risk.%s 要么是正数，要么是 null（关闭）" % key)
     if not isinstance(risk["atr_period"], int) or risk["atr_period"] < 2:
         raise ValueError("risk.atr_period 必须是不小于 2 的整数")
-    if not cfg["strategy"]["entry"] or not cfg["strategy"]["exit"]:
-        raise ValueError("strategy.entry 和 strategy.exit 都不能为空")
+    for side in ("entry", "exit"):
+        rules = cfg["strategy"][side]
+        _check(isinstance(rules, list) and rules, "strategy.entry 和 strategy.exit 都不能为空")
+        for rule in rules:
+            _check_rule(rule, "strategy.%s" % side)
+    if cfg["regime"] is not None:
+        _check_rule(cfg["regime"], "regime")
     return cfg
 
 
@@ -119,4 +197,8 @@ def load(path=None) -> dict:
         raise ValueError("配置文件不存在：%s" % path)
     path = Path(path) if path else home() / "config.json"
     override = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
-    return validate(merge(DEFAULT, override))
+    cfg = merge(DEFAULT, override)
+    regime = override.get("regime")
+    if isinstance(regime, dict) and "type" in regime:
+        cfg["regime"] = regime  # 换了条件就整个替换，不和默认参数混在一起
+    return validate(cfg)
