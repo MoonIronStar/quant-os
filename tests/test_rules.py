@@ -6,6 +6,7 @@ from qos import backtest, config, engine, report
 from qos.data import demo, sec
 from qos.market import Stock
 from qos.screener import screen
+from qos.store import Bar
 from tests.test_core import bars, demo_cfg, demo_market
 
 TIGHT = {"atr_multiple": 2.5, "max_per_industry": 2, "earnings_blackout_days": 10}
@@ -137,6 +138,12 @@ class Fields(unittest.TestCase):
         self.assertTrue(all(v is not None and 0 <= v <= 1 for v in values))
         self.assertIsNone(stocks["DEMO1"].pe_percentile(bench.dates[100]))
 
+    def test_momentum_that_skips_the_last_month(self):
+        days = [b.date for b in demo.series(1, days=260)]
+        stock = Stock("X", [Bar(d, 1, 1, 1, i + 1, 0, i + 1) for i, d in enumerate(days)])
+        self.assertAlmostEqual(stock.metrics(days[252])["momentum_12_1"], 232 / 1 - 1)
+        self.assertIsNone(stock.metrics(days[251])["momentum_12_1"])
+
     def test_industry_parse(self):
         self.assertEqual(sec.parse_industry({"sic": "3571"}), "35")
         self.assertEqual(sec.parse_industry({}), "")
@@ -147,7 +154,9 @@ class NoLookaheadNewRules(unittest.TestCase):
         conf = on(**TIGHT)
         conf["screen"]["filters"] += [{"field": "rs_6m", "op": ">", "value": -0.2},
                                       {"field": "pe_percentile", "op": "<=", "value": 0.9},
-                                      {"field": "volatility_3m", "op": "<", "value": 1.0}]
+                                      {"field": "volatility_3m", "op": "<", "value": 1.0},
+                                      {"field": "momentum_12_1", "op": ">", "value": -0.5},
+                                      {"field": "dist_52w_high", "op": ">", "value": -0.5}]
         stocks, bench = market()
         found = 0
         for day in bench.dates[500::31]:

@@ -155,6 +155,8 @@ class Stock:
         out["ps"] = cap / rev if cap and rev else None
         for name, n in (("momentum_6m", 126), ("momentum_12m", 252)):
             out[name] = self.closes[i] / self.closes[i - n] - 1 if i >= n else None
+        # 12 个月动量去掉最近 1 个月（短期常反转）。
+        out["momentum_12_1"] = self.closes[i - 21] / self.closes[i - 252] - 1 if i >= 252 else None
         out["dist_52w_high"] = self.closes[i] / max(self.closes[i - 251:i + 1]) - 1 if i >= 251 else None
         recent = self.bars[max(0, i - 19):i + 1]
         out["avg_dollar_volume"] = sum(b.close * b.volume for b in recent) / len(recent)
