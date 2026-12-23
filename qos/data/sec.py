@@ -8,14 +8,20 @@ from . import http
 
 GAP = 0.15  # SEC 限速每秒 10 次
 
+# 营收的各个标签谁是总额因公司而异（银行、保险的合同收入只是一部分；也有公司把小计标成
+# Revenues），同一期间同一申报日取最大的那个。其余指标按列表顺序取第一个。
 CONCEPTS = {
-    "revenue": ["RevenueFromContractWithCustomerExcludingAssessedTax", "Revenues",
-                "RevenueFromContractWithCustomerIncludingAssessedTax", "SalesRevenueNet"],
+    "revenue": ["Revenues", "RevenueFromContractWithCustomerExcludingAssessedTax",
+                "RevenueFromContractWithCustomerIncludingAssessedTax", "SalesRevenueNet",
+                "RevenuesNetOfInterestExpense", "RegulatedAndUnregulatedOperatingRevenue"],
     "net_income": ["NetIncomeLoss", "NetIncomeLossAvailableToCommonStockholdersBasic", "ProfitLoss"],
     "eps": ["EarningsPerShareDiluted", "EarningsPerShareBasic"],
-    "equity": ["StockholdersEquity"],
+    "equity": ["StockholdersEquity",
+               "StockholdersEquityIncludingPortionAttributableToNoncontrollingInterest"],
     "debt": ["LongTermDebt", "LongTermDebtNoncurrent"],
 }
+# 2018 年以前分开报商品和服务收入的公司：两项相加，当作又一个营收标签。
+REVENUE_PARTS = ["SalesRevenueGoodsNet", "SalesRevenueServicesNet"]
 
 
 def _get(url):
@@ -35,23 +41,37 @@ def ticker_map():
     return {v["ticker"].upper(): v["cik_str"] for v in data.values()}
 
 
+def _items(gaap, name):
+    """(start, end, filed) -> 数值；只要定期报告里的美元金额。"""
+    out = {}
+    for unit, items in gaap.get(name, {}).get("units", {}).items():
+        if unit not in ("USD", "USD/shares"):
+            continue
+        for it in items:
+            if it.get("form") in ("10-K", "10-Q", "10-K/A", "10-Q/A"):
+                out[(it.get("start", ""), it["end"], it["filed"])] = it["val"]
+    return out
+
+
 def parse_facts(payload):
-    out = []
     gaap = payload.get("facts", {}).get("us-gaap", {})
+    out = []
     for metric, names in CONCEPTS.items():
-        for rank, name in enumerate(names):
-            for unit, items in gaap.get(name, {}).get("units", {}).items():
-                if unit not in ("USD", "USD/shares"):
-                    continue
-                for it in items:
-                    if it.get("form") in ("10-K", "10-Q", "10-K/A", "10-Q/A"):
-                        out.append(dict(metric=metric, start=it.get("start", ""), end=it["end"],
-                                        filed=it["filed"], val=it["val"], rank=rank))
-    # 同一期间、同一申报日有多个标签时，保留优先级最高的那个。
-    best = {}
-    for f in sorted(out, key=lambda f: -f["rank"]):
-        best[(f["metric"], f["start"], f["end"], f["filed"])] = f
-    return list(best.values())
+        found = [_items(gaap, name) for name in names]
+        if metric == "revenue":
+            parts = {}
+            for name in REVENUE_PARTS:
+                for key, val in _items(gaap, name).items():
+                    parts[key] = parts.get(key, 0) + val
+            found.append(parts)
+        best = {}
+        for items in found:
+            for key, val in items.items():
+                if key not in best or (metric == "revenue" and val > best[key]):
+                    best[key] = val
+        out += [dict(metric=metric, start=start, end=end, filed=filed, val=val)
+                for (start, end, filed), val in best.items()]
+    return out
 
 
 def parse_industry(payload):
