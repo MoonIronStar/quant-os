@@ -116,7 +116,7 @@ python3 -m qos resume                 # 输入 yes 恢复
 
 筛选器另有 `rs_6m` `rs_12m`（相对基准强弱）、`volatility_3m`、`pe_percentile`（PE 在自己约 5 年里的分位）可用于过滤和排名。
 
-这些选项还没有用真实数据回测过效果。打开前先用 `--config` 对比开和不开：
+用真实数据对比过（[实验记录](docs/实验/可选规则.md)）：没有一条在两个股票池、挑选段和检验段上都不差于默认配置，所以仍默认关闭；训练段挑中的规则样本外跑输只持有 SPY。想在自己的股票池上再试，用 `--config` 对比开和不开：
 
 ```bash
 python3 -m qos --config 我的试验.json backtest --start 2018-01-01

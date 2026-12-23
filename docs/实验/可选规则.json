@@ -1,0 +1,304 @@
+{
+ "ATR2": {
+  "risk": {
+   "atr_multiple": 2.0
+  }
+ },
+ "ATR3": {
+  "risk": {
+   "atr_multiple": 3.0
+  }
+ },
+ "行业上限2": {
+  "risk": {
+   "max_per_industry": 2
+  }
+ },
+ "行业上限3": {
+  "risk": {
+   "max_per_industry": 3
+  }
+ },
+ "财报回避10天": {
+  "risk": {
+   "earnings_blackout_days": 10
+  }
+ },
+ "财报回避21天": {
+  "risk": {
+   "earnings_blackout_days": 21
+  }
+ },
+ "风控三项全开": {
+  "risk": {
+   "atr_multiple": 2.5,
+   "max_per_industry": 2,
+   "earnings_blackout_days": 10
+  }
+ },
+ "相对强度过滤": {
+  "screen": {
+   "filters": [
+    {
+     "field": "revenue_ttm",
+     "op": ">",
+     "value": 1000000000.0
+    },
+    {
+     "field": "net_income_ttm",
+     "op": ">",
+     "value": 0
+    },
+    {
+     "field": "revenue_growth",
+     "op": ">",
+     "value": 0.05
+    },
+    {
+     "field": "pe",
+     "op": "between",
+     "value": [
+      0,
+      60
+     ]
+    },
+    {
+     "field": "avg_dollar_volume",
+     "op": ">",
+     "value": 20000000.0
+    },
+    {
+     "field": "rs_6m",
+     "op": ">",
+     "value": 0
+    }
+   ]
+  }
+ },
+ "相对强度排名": {
+  "screen": {
+   "rank": [
+    {
+     "field": "revenue_growth",
+     "weight": 0.3,
+     "higher": true
+    },
+    {
+     "field": "net_margin",
+     "weight": 0.2,
+     "higher": true
+    },
+    {
+     "field": "rs_6m",
+     "weight": 0.3,
+     "higher": true
+    },
+    {
+     "field": "pe",
+     "weight": 0.2,
+     "higher": false
+    }
+   ]
+  }
+ },
+ "估值分位<=0.5": {
+  "screen": {
+   "filters": [
+    {
+     "field": "revenue_ttm",
+     "op": ">",
+     "value": 1000000000.0
+    },
+    {
+     "field": "net_income_ttm",
+     "op": ">",
+     "value": 0
+    },
+    {
+     "field": "revenue_growth",
+     "op": ">",
+     "value": 0.05
+    },
+    {
+     "field": "pe",
+     "op": "between",
+     "value": [
+      0,
+      60
+     ]
+    },
+    {
+     "field": "avg_dollar_volume",
+     "op": ">",
+     "value": 20000000.0
+    },
+    {
+     "field": "pe_percentile",
+     "op": "<=",
+     "value": 0.5
+    }
+   ]
+  }
+ },
+ "估值分位<=0.8": {
+  "screen": {
+   "filters": [
+    {
+     "field": "revenue_ttm",
+     "op": ">",
+     "value": 1000000000.0
+    },
+    {
+     "field": "net_income_ttm",
+     "op": ">",
+     "value": 0
+    },
+    {
+     "field": "revenue_growth",
+     "op": ">",
+     "value": 0.05
+    },
+    {
+     "field": "pe",
+     "op": "between",
+     "value": [
+      0,
+      60
+     ]
+    },
+    {
+     "field": "avg_dollar_volume",
+     "op": ">",
+     "value": 20000000.0
+    },
+    {
+     "field": "pe_percentile",
+     "op": "<=",
+     "value": 0.8
+    }
+   ]
+  }
+ },
+ "估值分位替代PE排名": {
+  "screen": {
+   "rank": [
+    {
+     "field": "revenue_growth",
+     "weight": 0.3,
+     "higher": true
+    },
+    {
+     "field": "net_margin",
+     "weight": 0.2,
+     "higher": true
+    },
+    {
+     "field": "momentum_12m",
+     "weight": 0.3,
+     "higher": true
+    },
+    {
+     "field": "pe_percentile",
+     "weight": 0.2,
+     "higher": false
+    }
+   ]
+  }
+ },
+ "12-1动量排名": {
+  "screen": {
+   "rank": [
+    {
+     "field": "revenue_growth",
+     "weight": 0.3,
+     "higher": true
+    },
+    {
+     "field": "net_margin",
+     "weight": 0.2,
+     "higher": true
+    },
+    {
+     "field": "momentum_12_1",
+     "weight": 0.3,
+     "higher": true
+    },
+    {
+     "field": "pe",
+     "weight": 0.2,
+     "higher": false
+    }
+   ]
+  }
+ },
+ "距52周高点15%内": {
+  "screen": {
+   "filters": [
+    {
+     "field": "revenue_ttm",
+     "op": ">",
+     "value": 1000000000.0
+    },
+    {
+     "field": "net_income_ttm",
+     "op": ">",
+     "value": 0
+    },
+    {
+     "field": "revenue_growth",
+     "op": ">",
+     "value": 0.05
+    },
+    {
+     "field": "pe",
+     "op": "between",
+     "value": [
+      0,
+      60
+     ]
+    },
+    {
+     "field": "avg_dollar_volume",
+     "op": ">",
+     "value": 20000000.0
+    },
+    {
+     "field": "dist_52w_high",
+     "op": ">",
+     "value": -0.15
+    }
+   ]
+  }
+ },
+ "低波动排名": {
+  "screen": {
+   "rank": [
+    {
+     "field": "revenue_growth",
+     "weight": 0.3,
+     "higher": true
+    },
+    {
+     "field": "net_margin",
+     "weight": 0.2,
+     "higher": true
+    },
+    {
+     "field": "momentum_12m",
+     "weight": 0.3,
+     "higher": true
+    },
+    {
+     "field": "pe",
+     "weight": 0.2,
+     "higher": false
+    },
+    {
+     "field": "volatility_3m",
+     "weight": 0.25,
+     "higher": false
+    }
+   ]
+  }
+ }
+}
