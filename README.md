@@ -55,7 +55,7 @@ python3 -m qos compare --start 2018-01-01 --split 2022-01-01   # 多套规则：
 
 - 不带 `--split`：全区间对比。从里面挑最好的是事后诸葛。
 - `--split 日期`：之前的数据按夏普（`--pick cagr` 改按年化）挑规则，之后的数据检验。给多个日期就是滚动验证。
-- `--variants 文件.json`：换成自己的候选 `{"名字": {"strategy": …, "regime": …, "screen": …}}`。风控和成本不能在这里改。
+- `--variants 文件.json`：换成自己的候选 `{"名字": {"strategy": …, "regime": …, "screen": …, "risk": …}}`。`risk` 只能开关 `atr_multiple`、`max_per_industry`、`earnings_blackout_days` 这三个“只会更严”的选项；止损、仓位、熔断和成本不能在这里改。
 
 ## 每周例行（建议周末做）
 

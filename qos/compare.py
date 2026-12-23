@@ -3,8 +3,10 @@ from datetime import date, timedelta
 
 from . import backtest, config
 
-# 规则之间只许换这些；风控和成本保持一致，对比才公平，挑参数也碰不到风控。
-ALLOWED = ("strategy", "regime", "screen")
+# 规则之间只许换这些；风控和成本保持一致，对比才公平。
+ALLOWED = ("strategy", "regime", "screen", "risk")
+# risk 里只能开关这几个“打开后只会比默认更严”的选项，挑参数碰不到止损、仓位和熔断。
+RISK_SWITCHES = ("atr_multiple", "max_per_industry", "earnings_blackout_days")
 PICKS = {"sharpe": "夏普", "cagr": "年化"}
 CURRENT = "当前配置"
 
@@ -39,6 +41,9 @@ def variants(cfg, overrides=None):
         if bad:
             raise ValueError("规则 %s 只能改 %s，不能改 %s" % (
                 name, "/".join(ALLOWED), "、".join(sorted(bad))))
+        risk = override.get("risk", {})
+        if not isinstance(risk, dict) or set(risk) - set(RISK_SWITCHES):
+            raise ValueError("规则 %s 的 risk 只能设 %s" % (name, "/".join(RISK_SWITCHES)))
         merged = config.merge(cfg, override)
         if "regime" in override:
             merged["regime"] = override["regime"]  # 整个替换，不和原来的参数混在一起
