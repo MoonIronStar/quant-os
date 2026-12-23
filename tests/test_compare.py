@@ -45,6 +45,20 @@ class Variants(unittest.TestCase):
         with self.assertRaises(ValueError):
             compare.variants(demo_cfg(), {"赌": {"risk": {"stop_pct": 0.4}}})
 
+    def test_optional_stricter_switches_can_be_compared(self):
+        rules = dict(compare.variants(demo_cfg(), {"严": {"risk": {
+            "atr_multiple": 2.0, "max_per_industry": 2, "earnings_blackout_days": 10}}}))
+        self.assertEqual(rules["严"]["risk"]["atr_multiple"], 2.0)
+        self.assertEqual(rules["严"]["risk"]["stop_pct"], demo_cfg()["risk"]["stop_pct"])
+        self.assertIsNone(rules[compare.CURRENT]["risk"]["atr_multiple"])
+
+    def test_no_other_risk_or_cost_key_can_be_changed(self):
+        for override in ({"risk": {"atr_multiple": 2, "max_position": 1}},
+                         {"risk": {"atr_period": 2}}, {"costs": {"per_share": 0}},
+                         {"risk": None}):
+            with self.assertRaises(ValueError, msg=override):
+                compare.variants(demo_cfg(), {"赌": override})
+
     def test_regime_is_replaced_not_merged(self):
         rules = dict(compare.variants(demo_cfg(), {"周": {"regime": {
             "type": "ema_cross", "fast": 3, "slow": 5, "timeframe": "W"}}}))
