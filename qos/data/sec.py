@@ -53,5 +53,14 @@ def parse_facts(payload):
     return list(best.values())
 
 
+def parse_industry(payload):
+    """SIC 代码前两位作行业大类。注意是公司今天的分类，不是当年的。"""
+    return str(payload.get("sic") or "")[:2]
+
+
+def fetch_industry(cik):
+    return parse_industry(_get("https://data.sec.gov/submissions/CIK%010d.json" % cik))
+
+
 def fetch_facts(cik):
     return parse_facts(_get("https://data.sec.gov/api/xbrl/companyfacts/CIK%010d.json" % cik))

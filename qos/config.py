@@ -47,9 +47,16 @@ DEFAULT = {
         "max_drawdown": 0.15,      # 净值从高点回撤 15%，停止开新仓
         "halt_days": 30,           # 熔断持续天数
         "reentry_days": 20,        # 止损后多少天内不买回同一只
+        # 下面几项默认关闭（null），打开后只会比默认更严。
+        "atr_period": 14,
+        "atr_multiple": None,             # 如 2.5：止损 = min(stop_pct, 2.5×ATR)；波动大的少买
+        "max_per_industry": None,         # 同一行业（SEC 大类）最多持几只
+        "earnings_blackout_days": None,   # 预计这么多天内发财报就不买
     },
     "costs": {"per_share": 0.005, "min_commission": 1.0, "slippage_bps": 5},
     "initial_cash": 100000,
+    # 每周例行跑完的提醒。url：把文字 POST 过去；command：本机命令，文字作为最后一个参数。
+    "notify": {"url": "", "command": [], "detail": False},
     "ib": {"host": "127.0.0.1", "port": 4002, "client_id": 17, "allow_live": False},
 }
 
@@ -88,6 +95,20 @@ def validate(cfg: dict) -> dict:
         raise ValueError("risk.risk_per_trade 必须在 0 和 0.05 之间")
     if not 0 < risk["max_position"] <= 1:
         raise ValueError("risk.max_position 必须在 0 和 1 之间")
+    trailing = risk["trailing_pct"]
+    if trailing is not None and not 0 < trailing < 1:
+        raise ValueError("risk.trailing_pct 必须在 0 和 1 之间，或设为 null 关闭")
+    if not isinstance(risk["max_positions"], int) or risk["max_positions"] < 1:
+        raise ValueError("risk.max_positions 必须是正整数")
+    if not 0 <= risk["max_chase"] < 0.5:
+        raise ValueError("risk.max_chase 必须在 0 和 0.5 之间")
+    if not 0 < risk["max_drawdown"] < 1:
+        raise ValueError("risk.max_drawdown 必须在 0 和 1 之间：不允许关掉回撤熔断")
+    for key in ("atr_multiple", "max_per_industry", "earnings_blackout_days"):
+        if risk[key] is not None and not risk[key] > 0:
+            raise ValueError("risk.%s 要么是正数，要么是 null（关闭）" % key)
+    if not isinstance(risk["atr_period"], int) or risk["atr_period"] < 2:
+        raise ValueError("risk.atr_period 必须是不小于 2 的整数")
     if not cfg["strategy"]["entry"] or not cfg["strategy"]["exit"]:
         raise ValueError("strategy.entry 和 strategy.exit 都不能为空")
     return cfg

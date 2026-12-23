@@ -3,6 +3,7 @@
 账户状态是一个可以直接存成 JSON 的 dict。
 """
 import math
+from collections import Counter
 from datetime import date, timedelta
 
 from . import strategy
@@ -70,15 +71,31 @@ def decide(account, stocks, benchmark, asof, cfg):
     cash = account["cash"] + sum(a["qty"] * a["price"] for a in actions)
     candidates = {s: st for s, st in stocks.items()
                   if s not in held and account["cooldown"].get(s, "") <= asof and st.bar(asof)}
-    for symbol, score, _ in screen(candidates, asof, cfg["screen"])[:cfg["screen"]["top_n"]]:
+    per_industry = Counter(stocks[s].industry for s in held - leaving)
+    ranked = screen(candidates, asof, cfg["screen"], benchmark)
+    for symbol, score, _ in ranked[:cfg["screen"]["top_n"]]:
         if slots <= 0:
             break
         stock = stocks[symbol]
+        cap = risk.get("max_per_industry")
+        if cap and per_industry[stock.industry] >= cap:
+            continue
+        blackout = risk.get("earnings_blackout_days")
+        if blackout and stock.report_near(asof, blackout):
+            continue
         if not strategy.should_enter(rules, stock, asof) or strategy.should_exit(rules, stock, asof):
             continue
         price = stock.close(asof)
         limit = price * (1 + risk["max_chase"])
-        by_risk = value * risk["risk_per_trade"] / (price * risk["stop_pct"])
+        stop_dist = size_dist = risk["stop_pct"]
+        if risk.get("atr_multiple"):
+            atr = stock.atr(asof, risk["atr_period"])
+            if atr is None:
+                continue
+            distance = risk["atr_multiple"] * atr / price
+            # 只收紧：止损不会比默认更宽，仓位不会比默认更大。
+            stop_dist, size_dist = min(stop_dist, distance), max(size_dist, distance)
+        by_risk = value * risk["risk_per_trade"] / (price * size_dist)
         by_cap = value * risk["max_position"] / limit
         by_cash = (cash - cfg["costs"]["min_commission"]) / (limit * 1.005)
         qty = math.floor(min(by_risk, by_cap, by_cash))
@@ -86,9 +103,10 @@ def decide(account, stocks, benchmark, asof, cfg):
             continue
         cash -= qty * limit
         slots -= 1
+        per_industry[stock.industry] += 1
         actions.append({"side": "BUY", "symbol": symbol, "qty": qty, "reason": "entry",
                         "price": price, "limit": limit, "score": score,
-                        "stop": price * (1 - risk["stop_pct"])})
+                        "stop": price * (1 - stop_dist), "stop_dist": stop_dist})
     return actions
 
 
@@ -124,7 +142,10 @@ def step(account, stocks, day, cfg):
         cost = order["qty"] * fill + commission(order["qty"], cfg["costs"])
         if fill > order["limit"] or cost > account["cash"] or symbol in account["positions"]:
             continue  # 高开超过追价上限就放弃
-        stop = fill * (1 - cfg["risk"]["stop_pct"])
+        if len(account["positions"]) >= cfg["risk"]["max_positions"]:
+            continue  # 原计划要卖的停牌没卖成，不能因此超过持仓上限
+        stop_pct = cfg["risk"]["stop_pct"]
+        stop = fill * (1 - min(stop_pct, order.get("stop_dist", stop_pct)))
         account["cash"] -= cost
         account["positions"][symbol] = {
             "qty": order["qty"], "entry": fill, "date": day, "stop": stop, "high": fill,
