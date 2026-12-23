@@ -241,13 +241,8 @@ def _notify(cfg, text):
 
 def cmd_halt(args, cfg, store):
     """急停：停止开仓、撤掉没成交的买单。卖单和止损单一律保留。"""
-    store.put("halt", {"reason": args.reason, "since": datetime.now().date().isoformat()})
-    account = live.paper_account(store, cfg)
-    pending = [o for o in account["orders"] if o["side"] == "BUY"]
-    if pending:
-        account["orders"] = [o for o in account["orders"] if o["side"] != "BUY"]
-        store.put("paper", account)
-    print("已急停：之后的计划不出买单。撤掉模拟盘挂单 %d 笔。" % len(pending))
+    cancelled_paper = live.halt(store, cfg, args.reason, datetime.now().date().isoformat())
+    print("已急停：之后的计划不出买单。撤掉模拟盘挂单 %d 笔。" % cancelled_paper)
     if args.broker != "ib":
         print("注意：券商端的挂单没有动。要撤 IB 的买单：python3 -m qos halt 原因 --broker ib")
         return
@@ -323,15 +318,15 @@ def _submit_all(broker, actions):
     return failed
 
 
+def cmd_web(args, cfg, store):
+    """本机网页：看持仓和计划，确认模拟盘计划、跳过、急停。"""
+    from . import web
+    web.serve(cfg, config.home() / "qos.db", args.port)
+
+
 def cmd_skip(args, cfg, store):
-    plan = store.plan(args.plan_id)
-    if not plan or plan["status"] != "pending":
-        raise ValueError("只能跳过待确认的计划")
-    store.set_plan_status(plan["id"], "skipped")
-    notes = store.get("skips", {})
-    notes[str(plan["id"])] = args.reason
-    store.put("skips", notes)
-    print("已记录：跳过计划 #%d" % plan["id"])
+    live.skip(store, args.plan_id, args.reason)
+    print("已记录：跳过计划 #%d" % args.plan_id)
 
 
 def cmd_review(args, cfg, store):
@@ -432,6 +427,7 @@ def build_parser():
     p.add_argument("reason")
     p.add_argument("--broker", choices=["paper", "ib"], default="paper")
     add("resume", cmd_resume, "解除急停")
+    add("web", cmd_web, "本机网页界面（只监听 127.0.0.1）").add_argument("--port", type=int, default=8765)
     add("ibcheck", cmd_ibcheck, "IB 模拟账户联调清单（只认 DU 账户，逐步确认）")
     p = add("note", cmd_note, "给一笔成交写笔记")
     p.add_argument("trade", type=int)
