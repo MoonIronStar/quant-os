@@ -9,6 +9,7 @@ from datetime import datetime, timedelta, timezone
 from ..store import Bar
 
 URL = "https://query1.finance.yahoo.com/v8/finance/chart/%s?%s"
+TRIES = 4
 
 
 def fetch_yahoo(symbol, years=12, now=None, meta=None):
@@ -18,14 +19,16 @@ def fetch_yahoo(symbol, years=12, now=None, meta=None):
         "period2": int(now.timestamp()), "interval": "1d", "events": "split,div"})
     req = urllib.request.Request(URL % (urllib.parse.quote(symbol), query),
                                  headers={"User-Agent": "quant-os"})
-    for attempt in range(3):
+    for attempt in range(TRIES):
         try:
             with urllib.request.urlopen(req, timeout=30) as resp:
                 return parse_yahoo(json.load(resp), now, meta)
         except OSError as exc:
-            if attempt == 2 or getattr(exc, "code", None) == 404:
+            code = getattr(exc, "code", None)
+            if attempt == TRIES - 1 or code == 404:
                 raise
-            time.sleep(2 * (attempt + 1))
+            # 被限流时几秒内重试只会继续被拒。
+            time.sleep((30 if code == 429 else 2) * (attempt + 1))
 
 
 def parse_yahoo(payload, now, meta=None):

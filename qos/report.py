@@ -52,6 +52,32 @@ def stats_lines(stats, bench=None):
     return out
 
 
+REASONS = {"stop": "止损", "signal": "卖出信号", "delisted": "退市", "ib": "IB 成交"}
+
+
+def reason_table(stats):
+    rows = [["卖出原因", "笔数", "胜率", "总盈亏", "平均R", "平均持有天数"]]
+    for reason, n, win, pnl, r, days in stats.get("by_reason", []):
+        rows.append([REASONS.get(reason, reason), "%d" % n, fmt(win, "pct"), "%+.0f" % pnl,
+                     "%.2f" % r, "%.0f" % days])
+    return rows if len(rows) > 1 else []
+
+
+def text_table(table):
+    if not table:
+        return []
+    widths = [max(_width(row[c]) for row in table) for c in range(len(table[0]))]
+    return ["  " + "  ".join(_pad(v, w) for v, w in zip(row, widths)).rstrip() for row in table]
+
+
+def html_table(rows):
+    if not rows:
+        return ""
+    return "<table>%s</table>" % "".join(
+        "<tr>%s</tr>" % "".join("<%s>%s</%s>" % (tag, html.escape(str(v)), tag) for v in row)
+        for tag, row in zip(["th"] + ["td"] * len(rows), rows))
+
+
 def yearly_table(columns):
     """columns: [(名字, stats)] → 一行一年的二维表，第一行是表头。"""
     maps = [dict(s.get("yearly", [])) for _, s in columns]
@@ -113,20 +139,12 @@ def compare_text(folds=None, whole=None, pick="sharpe"):
             names = table[0][1:]
             lines.append("  " + "　".join("[%d]%s" % (i, n) for i, n in enumerate(names, 1)))
             table = [["年份"] + ["[%d]" % i for i in range(1, len(names) + 1)]] + table[1:]
-        widths = [max(_width(row[c]) for row in table) for c in range(len(table[0]))]
-        lines += ["  " + "  ".join(_pad(v, w) for v, w in zip(row, widths)).rstrip()
-                  for row in table]
+        lines += text_table(table)
     return lines + [""] + _summary(folds)
 
 
 def compare_report(folds=None, whole=None, pick="sharpe", notes=()):
-    def table(rows):
-        return "<table>%s</table>" % "".join(
-            "<tr>%s</tr>" % "".join(
-                "<%s>%s</%s>" % (tag, html.escape(v), tag) for v in row)
-            for tag, row in zip(["th"] + ["td"] * len(rows), rows))
-
-    body = "".join("<h2>%s</h2>%s" % (html.escape(t), table(r))
+    body = "".join("<h2>%s</h2>%s" % (html.escape(t), html_table(r))
                    for t, r in _sections(folds, whole, pick))
     items = "".join("<li>%s</li>" % html.escape(x) for x in _summary(folds) + list(notes))
     return """<!doctype html><meta charset="utf-8"><title>规则对比</title>
@@ -164,7 +182,7 @@ def html_report(title, stats, trades, curve, bench=None, bench_stats=None, notes
         "<tr><td>%s</td><td>%s</td><td>%s</td><td>%.2f</td><td>%.2f</td><td>%.0f</td>"
         "<td>%.2f</td><td>%s</td><td>%s</td></tr>"
         % (html.escape(t["symbol"]), t["entry_date"], t["exit_date"], t["entry"], t["exit"],
-           t["pnl"], t["r"], t["reason"], html.escape(t.get("note", ""))) for t in trades)
+           t["pnl"], t["r"], REASONS.get(t["reason"], t["reason"]), html.escape(t.get("note", ""))) for t in trades)
 
     def items(xs):
         return "".join("<li>%s</li>" % html.escape(x) for x in xs)
@@ -172,9 +190,38 @@ def html_report(title, stats, trades, curve, bench=None, bench_stats=None, notes
     return """<!doctype html><meta charset="utf-8"><title>%s</title>
 <style>body{font:14px system-ui;max-width:860px;margin:24px auto;padding:0 12px}
 td,th{padding:3px 8px;border-bottom:1px solid #eee;text-align:right}</style>
-<h1>%s</h1><ul>%s</ul>%s%s<h2>成交</h2>
+<h1>%s</h1><ul>%s</ul>%s%s%s<h2>成交</h2>
 <table><tr><th>代码</th><th>买入日</th><th>卖出日</th><th>买价</th><th>卖价</th><th>盈亏</th>
 <th>R</th><th>原因</th><th>笔记</th></tr>%s</table><h2>注意</h2><ul>%s</ul>""" % (
         title, title, items(stats_lines(stats, bench_stats)),
         _curve([curve] + ([bench] if bench else [])), _yearly_html(stats, bench_stats),
+        "<h2>按卖出原因</h2>" + html_table(reason_table(stats)) if reason_table(stats) else "",
         rows, items(notes))
+
+
+def weekly_html(view):
+    """每周一页的只读周报。view 见 cli._weekly_view。"""
+    def section(title, body, empty="没有。"):
+        return "<h2>%s</h2>%s" % (title, body or "<p>%s</p>" % empty)
+
+    alerts = "".join('<p class="alert">%s</p>' % html.escape(x) for x in view["alerts"])
+    holdings = [["代码", "股数", "成本", "现价", "浮盈亏", "止损", "离止损"]] + [
+        [p["symbol"], "%g" % round(p["qty"], 2), "%.2f" % p["entry"], "%.2f" % p["price"],
+         fmt(p["price"] / p["entry"] - 1, "pct"), "%.2f" % p["stop"],
+         fmt(1 - p["stop"] / p["price"], "pct")] for p in view["positions"]]
+    actions = "".join("<li>%s</li>" % html.escape(a) for a in view["actions"])
+    stats = "".join("<li>%s</li>" % html.escape(x) for x in stats_lines(view["stats"]))
+    return """<!doctype html><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1"><title>周报 %s</title>
+<style>body{font:15px system-ui;max-width:720px;margin:16px auto;padding:0 8px}
+table{border-collapse:collapse;display:block;overflow-x:auto;font-size:12px}td,th{padding:4px 3px;
+border-bottom:1px solid #8884;text-align:right;white-space:nowrap}
+.alert{border:2px solid #d97706;padding:8px}@media(prefers-color-scheme:dark){
+body{background:#111;color:#eee}}</style>
+<h1>周报 · %s 收盘</h1>%s%s%s%s%s
+<p>这一页只读。下单在命令行里确认。</p>""" % (
+        view["asof"], view["asof"], alerts,
+        section("本周计划", "<ul>%s</ul>" % actions if actions else "", "今天什么都不做。"),
+        section("持仓", html_table(holdings) if view["positions"] else "", "空仓。"),
+        section("成绩", "<ul>%s</ul>" % stats if stats else "", "还没有记录。"),
+        section("按卖出原因", html_table(reason_table(view["stats"]))))

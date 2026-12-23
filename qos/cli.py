@@ -2,9 +2,9 @@
 import argparse
 import json
 import sys
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 
-from . import backtest, compare, config, live, report
+from . import backtest, compare, config, engine, live, notify, report
 from .data import demo, prices, sec, sp500
 from .market import Stock
 from .screener import screen
@@ -12,11 +12,14 @@ from .store import Store
 
 
 def load_market(store, cfg):
+    industry = store.get("industry", {})
+
     def one(symbol, spans=None):
         bars = store.bars(symbol)
         if not bars:
             raise ValueError("没有 %s 的行情，先运行 update" % symbol)
-        return Stock(symbol, bars, store.facts(symbol), store.splits(symbol), spans)
+        return Stock(symbol, bars, store.facts(symbol), store.splits(symbol), spans,
+                     industry.get(symbol, ""))
 
     if cfg["universe"] != "sp500":
         return {s: one(s) for s in cfg["universe"]}, one(cfg["benchmark"])
@@ -33,6 +36,14 @@ def pool_notes(store, cfg, stocks, days, full=False):
     if cfg["universe"] != "sp500":
         return [report.FIXED_POOL]
     return sp500.notes(sp500.coverage(store.get("sp500"), stocks, days), full)
+
+
+def save_sec(store, symbol, cik, industry):
+    store.save_facts(symbol, sec.fetch_facts(cik))
+    try:
+        industry[symbol] = sec.fetch_industry(cik)
+    except OSError as exc:  # 只影响行业上限；旧分类保留
+        print("  %s 行业分类没拿到：%s" % (symbol, exc))
 
 
 def cmd_init(args, cfg, store):
@@ -55,6 +66,7 @@ def update_sp500(args, cfg, store):
     store.save_prices(cfg["benchmark"], *prices.fetch_yahoo(cfg["benchmark"], args.years))
     old = store.get("sp500_names", {})
     names, failed = {}, []
+    industry = store.get("industry", {})
     symbols = sorted({c["symbol"] for c in chains})
     current = {c["symbol"] for c in chains if not c["spans"][-1][1]}
     for i, symbol in enumerate(symbols, 1):
@@ -72,7 +84,7 @@ def update_sp500(args, cfg, store):
                                  meta.get("instrumentType")]
                 if cik and symbol in cik:
                     try:
-                        store.save_facts(symbol, sec.fetch_facts(cik[symbol]))
+                        save_sec(store, symbol, cik[symbol], industry)
                     except OSError as exc:  # 已离开指数的公司可能撤了财报记录，会在报告里列为没财报
                         if getattr(exc, "code", None) != 404 or symbol in current:
                             raise
@@ -89,6 +101,7 @@ def update_sp500(args, cfg, store):
             print("  %d / %d" % (i, len(symbols)), flush=True)
     for c in chains:
         c["ok"] = c["symbol"] in names and sp500.same_company(c, *names[c["symbol"]])
+    store.put("industry", industry)
     store.put("sp500_names", names)
     store.put("sp500", {"chains": chains})
     lost = [c for c in chains if not c["ok"]]
@@ -102,18 +115,20 @@ def cmd_update(args, cfg, store):
         return update_sp500(args, cfg, store)
     failed = []
     cik = None if args.no_fundamentals else sec.ticker_map()
+    industry = store.get("industry", {})
     for symbol in [cfg["benchmark"]] + cfg["universe"]:
         try:
             store.save_prices(symbol, *prices.fetch_yahoo(symbol, args.years))
             if cik is not None and symbol != cfg["benchmark"]:
                 if symbol in cik:
-                    store.save_facts(symbol, sec.fetch_facts(cik[symbol]))
+                    save_sec(store, symbol, cik[symbol], industry)
                 else:
                     print("  %s 在 SEC 没有记录" % symbol)
             print("  %s ✓" % symbol)
         except Exception as exc:  # 单只失败不影响其他，最后汇总
             failed.append(symbol)
             print("  %s ✗ %s" % (symbol, exc))
+    store.put("industry", industry)
     if failed:
         raise ValueError("更新失败：%s（旧数据保留，出计划前请重试）" % " ".join(failed))
 
@@ -126,7 +141,7 @@ def cmd_import(args, cfg, store):
 def cmd_screen(args, cfg, store):
     stocks, bench = load_market(store, cfg)
     asof = args.date or bench.dates[-1]
-    rows = screen(stocks, asof, cfg["screen"])
+    rows = screen(stocks, asof, cfg["screen"], bench)
     pool = sum(1 for s in stocks.values() if s.member(asof))
     print("%s 通过筛选 %d / %d" % (asof, len(rows), pool))
 
@@ -150,6 +165,11 @@ def cmd_backtest(args, cfg, store):
     print("  分年收益（首尾年份可能不满一年）：")
     for year, ours, theirs in report.yearly_table(columns)[1:]:
         print("    %s  %7s（基准 %s）" % (year, ours, theirs))
+    table = report.reason_table(result["stats"])
+    if table:
+        print("  按卖出原因：")
+        for line in report.text_table(table):
+            print("  " + line)
     out = config.home() / "backtest.html"
     out.write_text(report.html_report(
         "回测报告", result["stats"], result["account"]["trades"], result["account"]["equity"],
@@ -195,21 +215,33 @@ def _connect_ib(cfg):
     return IBBroker(cfg["ib"])
 
 
-def cmd_plan(args, cfg, store):
+def build_plan(cfg, store, broker_name):
+    """出一份计划（不下单）。返回 (编号, 日期, 动作, 账户, 行情, 提醒)。"""
     stocks, bench = load_market(store, cfg)
     extra = []
-    if args.broker == "ib":
+    if broker_name == "ib":
         broker = _connect_ib(cfg)
         try:
+            live.record_fills(store, broker.fills())
             account, extra = live.ib_account(store, broker, stocks, bench, cfg)
         finally:
             broker.close()
     else:
         account = live.sync_paper(store, stocks, bench, cfg)
-    plan_id, asof, actions = live.make_plan(store, account, stocks, bench, cfg, args.broker, extra)
-    print("计划 #%d（%s 收盘，%s）" % (plan_id, asof, args.broker))
+    plan_id, asof, actions = live.make_plan(store, account, stocks, bench, cfg, broker_name, extra)
+    alerts = live.data_warnings(account, stocks, bench)
+    halted = store.get("halt")
+    if halted:
+        alerts.append("急停中（%s 起：%s），不出买单。" % (halted["since"], halted["reason"]))
     if account["halt_until"] > asof:
-        print("  回撤熔断中，%s 前不开新仓" % account["halt_until"])
+        alerts.append("回撤熔断中，%s 前不开新仓" % account["halt_until"])
+    return plan_id, asof, actions, account, stocks, alerts
+
+
+def show_plan(plan_id, asof, actions, broker_name, alerts):
+    print("计划 #%d（%s 收盘，%s）" % (plan_id, asof, broker_name))
+    for line in alerts:
+        print("  ⚠ " + line)
     for a in actions:
         print("  " + live.describe(a))
     if actions:
@@ -218,9 +250,78 @@ def cmd_plan(args, cfg, store):
         print("  今天什么都不做。")
 
 
+def cmd_plan(args, cfg, store):
+    plan_id, asof, actions, _, _, alerts = build_plan(cfg, store, args.broker)
+    show_plan(plan_id, asof, actions, args.broker, alerts)
+
+
+def cmd_weekly(args, cfg, store):
+    """更新 → 出计划 → 写周报 → 提醒。永远不下单。"""
+    try:
+        if not args.no_update:
+            cmd_update(argparse.Namespace(years=args.years, no_fundamentals=args.no_fundamentals),
+                       cfg, store)
+        plan_id, asof, actions, account, stocks, alerts = build_plan(cfg, store, args.broker)
+    except (ValueError, RuntimeError, OSError) as exc:
+        _notify(cfg, notify.message([], problem=str(exc), detail=cfg["notify"]["detail"]))
+        raise
+    show_plan(plan_id, asof, actions, args.broker, alerts)
+    positions = [dict(p, symbol=s, price=stocks[s].close(asof))
+                 for s, p in sorted(account["positions"].items())]
+    out = config.home() / "weekly.html"
+    out.write_text(report.weekly_html({
+        "asof": asof, "alerts": alerts, "positions": positions,
+        "actions": [live.describe(a) for a in actions],
+        "stats": backtest.stats(account["equity"], account["trades"])}), encoding="utf-8")
+    print("周报：%s" % out)
+    _notify(cfg, notify.message(actions, bool(store.get("halt")), detail=cfg["notify"]["detail"]))
+
+
+def _notify(cfg, text):
+    for error in notify.send(cfg["notify"], text):
+        print("  提醒没发出去（%s）" % error, file=sys.stderr)
+
+
+def cmd_halt(args, cfg, store):
+    """急停：停止开仓、撤掉没成交的买单。卖单和止损单一律保留。"""
+    store.put("halt", {"reason": args.reason, "since": datetime.now().date().isoformat()})
+    account = live.paper_account(store, cfg)
+    pending = [o for o in account["orders"] if o["side"] == "BUY"]
+    if pending:
+        account["orders"] = [o for o in account["orders"] if o["side"] != "BUY"]
+        store.put("paper", account)
+    print("已急停：之后的计划不出买单。撤掉模拟盘挂单 %d 笔。" % len(pending))
+    if args.broker != "ib":
+        print("注意：券商端的挂单没有动。要撤 IB 的买单：python3 -m qos halt 原因 --broker ib")
+        return
+    broker = _connect_ib(cfg)
+    try:
+        cancelled = broker.cancel_buys()
+        _, _, positions, stops = broker.snapshot()
+    finally:
+        broker.close()
+    print("IB 撤买单：%s" % (" ".join(cancelled) or "没有"))
+    bare = sorted(s for s, (qty, _) in positions.items() if stops.get(s, (0, 0))[1] < qty)
+    if bare:
+        print("⚠ 这些持仓的止损单不够数，马上 plan --broker ib 补挂：%s" % " ".join(bare))
+
+
+def cmd_resume(args, cfg, store):
+    halted = store.get("halt")
+    if not halted:
+        print("没有在急停中。")
+        return
+    print("急停于 %s：%s" % (halted["since"], halted["reason"]))
+    if input("输入 yes 恢复开仓：").strip() != "yes":
+        print("保持急停。")
+        return
+    store.put("halt", None)
+    print("已恢复。重新 plan 后生效。")
+
+
 def cmd_approve(args, cfg, store):
     plan = store.plan(args.plan_id)
-    live.check_approvable(plan)
+    live.check_approvable(plan, halted=store.get("halt"))
     if not plan["actions"]:
         print("这个计划没有动作。")
         return
@@ -256,7 +357,18 @@ def cmd_skip(args, cfg, store):
 
 
 def cmd_review(args, cfg, store):
-    account = live.paper_account(store, cfg)
+    extra = []
+    if args.broker == "ib":
+        fills = store.get("ib_fills", {}).values()
+        trades, unmatched = live.fill_trades(fills, cfg["risk"]["stop_pct"])
+        account = store.get("ib") or engine.new_account(0)
+        account["trades"] = trades
+        extra = ["成交来自每次连接时攒下的 IB 记录；超过券商保留期又没连过的会缺。R 按默认止损距离折算。"]
+        if unmatched:
+            extra.append("找不到买入记录的卖出：%s" % "、".join(
+                "%s %g 股" % kv for kv in sorted(unmatched.items())))
+    else:
+        account = live.paper_account(store, cfg)
     stats = backtest.stats(account["equity"], account["trades"])
     plans = [p for p in store.plans() if p["actions"]]
     skipped = [p for p in plans if p["status"] == "skipped"]
@@ -264,13 +376,17 @@ def cmd_review(args, cfg, store):
     notes = ["出过 %d 份有动作的计划：主动跳过 %d，过期没处理 %d。" % (len(plans), len(skipped), len(ignored))]
     reasons = store.get("skips", {})
     notes += ["跳过 #%d（%s）：%s" % (p["id"], p["asof"], reasons.get(str(p["id"]), "")) for p in skipped]
+    notes += extra
     for line in report.stats_lines(stats) + notes:
         print(" ", line)
+    for line in report.text_table(report.reason_table(stats)):
+        print(line)
     for i, t in enumerate(account["trades"]):
         print("  [%d] %s %s→%s %+.0f (%.2fR, %s) %s" % (
             i, t["symbol"], t["entry_date"], t["exit_date"], t["pnl"], t["r"], t["reason"], t["note"]))
-    out = config.home() / "review.html"
-    out.write_text(report.html_report("模拟盘复盘", stats, account["trades"], account["equity"],
+    out = config.home() / ("review.html" if args.broker == "paper" else "review_ib.html")
+    title = "模拟盘复盘" if args.broker == "paper" else "IB 复盘"
+    out.write_text(report.html_report(title, stats, account["trades"], account["equity"],
                                       notes=notes), encoding="utf-8")
     print("报告：%s" % out)
 
@@ -327,7 +443,16 @@ def build_parser():
     p = add("skip", cmd_skip, "不执行计划并写下原因")
     p.add_argument("plan_id", type=int)
     p.add_argument("reason")
-    add("review", cmd_review, "复盘模拟盘")
+    add("review", cmd_review, "复盘").add_argument("--broker", choices=["paper", "ib"], default="paper")
+    p = add("weekly", cmd_weekly, "每周例行：更新、出计划、写周报、提醒（不下单）")
+    p.add_argument("--broker", choices=["paper", "ib"], default="paper")
+    p.add_argument("--no-update", action="store_true")
+    p.add_argument("--years", type=int, default=10)
+    p.add_argument("--no-fundamentals", action="store_true")
+    p = add("halt", cmd_halt, "急停：停止开仓并撤买单，保留止损")
+    p.add_argument("reason")
+    p.add_argument("--broker", choices=["paper", "ib"], default="paper")
+    add("resume", cmd_resume, "解除急停")
     p = add("note", cmd_note, "给一笔成交写笔记")
     p.add_argument("trade", type=int)
     p.add_argument("text")

@@ -17,13 +17,31 @@ def passes(metrics, filters):
     return True
 
 
-def screen(stocks, asof, cfg):
+def _extra(metrics, stock, asof, wanted, benchmark):
+    """按需计算的字段：贵的、或者需要基准的。"""
+    if "volatility_3m" in wanted:
+        metrics["volatility_3m"] = stock.volatility(asof)
+    if "pe_percentile" in wanted:
+        metrics["pe_percentile"] = stock.pe_percentile(asof)
+    if benchmark is None:
+        return
+    j = benchmark.index(asof)
+    for name, field, n in (("rs_6m", "momentum_6m", 126), ("rs_12m", "momentum_12m", 252)):
+        ours = metrics.get(field)
+        if ours is not None and j >= n:
+            metrics[name] = ours - (benchmark.closes[j] / benchmark.closes[j - n] - 1)
+
+
+def screen(stocks, asof, cfg, benchmark=None):
     """返回 [(symbol, score, metrics)]，分数 0~100，从高到低。"""
     rows = []
+    wanted = {r["field"] for r in cfg["filters"] + cfg["rank"]}
     for symbol, stock in stocks.items():
         if not stock.member(asof):
             continue  # 那天还不是（或已经不是）指数成分
         metrics = stock.metrics(asof)
+        if metrics:
+            _extra(metrics, stock, asof, wanted, benchmark)
         if metrics and passes(metrics, cfg["filters"]):
             rows.append((symbol, metrics))
     scores = {symbol: 0.0 for symbol, _ in rows}

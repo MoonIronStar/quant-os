@@ -2,7 +2,6 @@
 from datetime import date, timedelta
 
 from . import backtest, config
-from .market import Stock
 
 # 规则之间只许换这些；风控和成本保持一致，对比才公平，挑参数也碰不到风控。
 ALLOWED = ("strategy", "regime", "screen")
@@ -66,12 +65,9 @@ def segments(dates, start=None, end=None, splits=()):
 
 def _run_all(stocks, benchmark, rules, start, end):
     """每套规则用全新的 Stock（缓存不串），结果和单独跑 backtest 一致。"""
-    def fresh(s):
-        return Stock(s.symbol, s.bars, s.facts, s.splits, s.spans)
-
     rows, bench = [], None
     for name, cfg in rules:
-        result = backtest.run({k: fresh(v) for k, v in stocks.items()}, fresh(benchmark), cfg,
+        result = backtest.run({k: v.fresh() for k, v in stocks.items()}, benchmark.fresh(), cfg,
                               start, end)
         rows.append((name, result["stats"]))
         bench = result["benchmark_stats"]

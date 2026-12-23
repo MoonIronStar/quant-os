@@ -1,5 +1,6 @@
 """回测与绩效。"""
 import math
+from datetime import date
 
 from . import engine
 
@@ -37,6 +38,21 @@ def yearly(curve):
     return out
 
 
+def by_reason(trades):
+    """按卖出原因拆分：[[原因, 笔数, 胜率, 总盈亏, 平均 R, 平均持有天数]]。"""
+    groups = {}
+    for t in trades:
+        groups.setdefault(t["reason"], []).append(t)
+    out = []
+    for reason, group in sorted(groups.items()):
+        n = len(group)
+        days = sum((date.fromisoformat(t["exit_date"][:10]) -
+                    date.fromisoformat(t["entry_date"][:10])).days for t in group)
+        out.append([reason, n, sum(1 for t in group if t["pnl"] > 0) / n,
+                    sum(t["pnl"] for t in group), sum(t["r"] for t in group) / n, days / n])
+    return out
+
+
 def stats(curve, trades):
     out = {}
     if len(curve) > 1:
@@ -61,5 +77,6 @@ def stats(curve, trades):
         out.update(trades=len(trades), win_rate=len(wins) / len(trades),
                    profit_factor=sum(wins) / sum(losses) if sum(losses) else None,
                    expectancy_r=sum(t["r"] for t in trades) / len(trades),
-                   worst_r=min(t["r"] for t in trades))
+                   worst_r=min(t["r"] for t in trades),
+                   by_reason=by_reason(trades))
     return out
