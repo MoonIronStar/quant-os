@@ -1,15 +1,15 @@
 """行情来源：Yahoo 图表接口（非官方，免费）或 CSV。换数据源只需返回同样的 (bars, splits)。"""
 import csv
 import json
-import time
 import urllib.parse
 import urllib.request
 from datetime import datetime, timedelta, timezone
 
 from ..store import Bar
+from . import http
 
 URL = "https://query1.finance.yahoo.com/v8/finance/chart/%s?%s"
-TRIES = 4
+GAP = 0.4  # 两次请求之间至少隔这么久
 
 
 def fetch_yahoo(symbol, years=12, now=None, meta=None):
@@ -19,21 +19,16 @@ def fetch_yahoo(symbol, years=12, now=None, meta=None):
         "period2": int(now.timestamp()), "interval": "1d", "events": "split,div"})
     req = urllib.request.Request(URL % (urllib.parse.quote(symbol), query),
                                  headers={"User-Agent": "quant-os"})
-    for attempt in range(TRIES):
-        try:
-            with urllib.request.urlopen(req, timeout=30) as resp:
-                return parse_yahoo(json.load(resp), now, meta)
-        except OSError as exc:
-            code = getattr(exc, "code", None)
-            if attempt == TRIES - 1 or code == 404:
-                raise
-            # 被限流时几秒内重试只会继续被拒。
-            time.sleep((30 if code == 429 else 2) * (attempt + 1))
+    body, _ = http.fetch(req, gap=GAP)
+    return parse_yahoo(json.loads(body), now, meta)
 
 
 def parse_yahoo(payload, now, meta=None):
     """meta 给一个 dict 就填上证券名称和类型，用来核对代码有没有换主人。"""
-    result = payload["chart"]["result"][0]
+    results = payload.get("chart", {}).get("result")
+    if not results:
+        raise ValueError("Yahoo 没给出行情：%s" % payload.get("chart", {}).get("error"))
+    result = results[0]
     if meta is not None:
         meta.update(result["meta"])
     if not result.get("timestamp"):
