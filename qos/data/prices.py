@@ -42,7 +42,9 @@ def parse_yahoo(payload, now, meta=None):
     for i, ts in enumerate(result["timestamp"]):
         day = datetime.fromtimestamp(ts + offset, timezone.utc).date().isoformat()
         row = [quote[k][i] for k in ("open", "high", "low", "close", "volume")]
-        if day > final or adjclose[i] is None or any(v is None for v in row):
+        # 价格为 0 或负的是数据源的垃圾记录（退市代码上见过），成交量可以是 0。
+        if day > final or adjclose[i] is None or any(v is None for v in row) \
+                or min(row[:4] + [adjclose[i]]) <= 0:
             continue
         bars.append(Bar(day, *row, adjclose[i]))
     splits = []

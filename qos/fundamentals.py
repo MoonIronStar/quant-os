@@ -53,8 +53,12 @@ def ttm(facts, metric, asof, splits=(), end_limit=None, per_share=False):
 
 
 def latest(facts, metric, asof):
+    """最新一期的时点数（资产负债表）。超过 15 个月没更新视为缺数据。"""
     items = _known(facts, metric, asof)
-    return max(items, key=lambda f: f["end"])["val"] if items else None
+    if not items:
+        return None
+    newest = max(items, key=lambda f: f["end"])
+    return newest["val"] if (_d(asof) - _d(newest["end"])).days <= 460 else None
 
 
 def change_dates(facts):
