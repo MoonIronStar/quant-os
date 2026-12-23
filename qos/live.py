@@ -171,6 +171,29 @@ def fill_trades(fills, stop_pct):
     return trades, unmatched
 
 
+def halt(store, cfg, reason, day):
+    """急停：记下状态并撤掉模拟盘没成交的买单。返回撤掉的笔数。卖单和止损一律保留。"""
+    store.put("halt", {"reason": reason, "since": day})
+    account = paper_account(store, cfg)
+    pending = [o for o in account["orders"] if o["side"] == "BUY"]
+    if pending:
+        account["orders"] = [o for o in account["orders"] if o["side"] != "BUY"]
+        store.put("paper", account)
+    return len(pending)
+
+
+def skip(store, plan_id, reason):
+    plan = store.plan(plan_id)
+    if not plan or plan["status"] != "pending":
+        raise ValueError("只能跳过待确认的计划")
+    if not reason.strip():
+        raise ValueError("跳过要写原因")
+    store.set_plan_status(plan["id"], "skipped")
+    notes = store.get("skips", {})
+    notes[str(plan["id"])] = reason
+    store.put("skips", notes)
+
+
 def make_plan(store, account, stocks, benchmark, cfg, broker="paper", extra=()):
     asof = benchmark.dates[-1]
     actions = list(extra) + engine.decide(account, stocks, benchmark, asof, cfg)
