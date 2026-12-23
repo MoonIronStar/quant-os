@@ -191,17 +191,5 @@ class Fills(unittest.TestCase):
         self.assertEqual(len(store.get("ib_fills")), 1)
 
 
-class Retry(unittest.TestCase):
-    def test_rate_limit_waits_longer_than_other_errors(self):
-        for code, first in ((429, 30), (500, 2)):
-            error = OSError("x")
-            error.code = code
-            waits = []
-            with mock.patch("urllib.request.urlopen", side_effect=error), \
-                    mock.patch("time.sleep", waits.append), self.assertRaises(OSError):
-                prices.fetch_yahoo("X")
-            self.assertEqual((len(waits), waits[0]), (prices.TRIES - 1, first))
-
-
 if __name__ == "__main__":
     unittest.main()

@@ -2,8 +2,11 @@
 import gzip
 import json
 import os
-import time
 import urllib.request
+
+from . import http
+
+GAP = 0.15  # SEC 限速每秒 10 次
 
 CONCEPTS = {
     "revenue": ["RevenueFromContractWithCustomerExcludingAssessedTax", "Revenues",
@@ -21,11 +24,9 @@ def _get(url):
         raise RuntimeError("SEC 要求自动访问留联系邮箱：先 export QOS_SEC_CONTACT=你的邮箱（只发给 SEC）")
     req = urllib.request.Request(url, headers={"User-Agent": "quant-os " + contact,
                                                "Accept-Encoding": "gzip"})
-    with urllib.request.urlopen(req, timeout=60) as resp:
-        data = resp.read()
-        if resp.headers.get("Content-Encoding") == "gzip":
-            data = gzip.decompress(data)
-    time.sleep(0.15)  # SEC 限速每秒 10 次
+    data, encoding = http.fetch(req, gap=GAP, timeout=60)
+    if encoding == "gzip":
+        data = gzip.decompress(data)
     return json.loads(data)
 
 

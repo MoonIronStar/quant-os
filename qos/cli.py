@@ -2,10 +2,10 @@
 import argparse
 import json
 import sys
-from datetime import date, datetime, timedelta
+from datetime import datetime
 
-from . import backtest, compare, config, engine, live, notify, report
-from .data import demo, prices, sec, sp500
+from . import backtest, compare, config, engine, live, notify, report, update
+from .data import demo, prices, sp500
 from .market import Stock
 from .screener import screen
 from .store import Store
@@ -38,14 +38,6 @@ def pool_notes(store, cfg, stocks, days, full=False):
     return sp500.notes(sp500.coverage(store.get("sp500"), stocks, days), full)
 
 
-def save_sec(store, symbol, cik, industry):
-    store.save_facts(symbol, sec.fetch_facts(cik))
-    try:
-        industry[symbol] = sec.fetch_industry(cik)
-    except OSError as exc:  # 只影响行业上限；旧分类保留
-        print("  %s 行业分类没拿到：%s" % (symbol, exc))
-
-
 def cmd_init(args, cfg, store):
     path = config.home() / "config.json"
     if path.exists():
@@ -55,86 +47,17 @@ def cmd_init(args, cfg, store):
         print("已生成配置：%s" % path)
 
 
-def update_sp500(args, cfg, store):
-    """成分表 → 每家公司的行情和财报。已离开指数又查不到的记为缺失；在册的查不到算失败。"""
-    chains = sp500.parse(*sp500.download())
-    since = (date.today() - timedelta(days=365 * args.years)).isoformat()
-    if len(chains) > 100:  # 测试用的小数据不查总数
-        sp500.check_current(chains)
-    chains = [c for c in chains if not c["spans"][-1][1] or c["spans"][-1][1] > since]
-    cik = None if args.no_fundamentals else sec.ticker_map()
-    store.save_prices(cfg["benchmark"], *prices.fetch_yahoo(cfg["benchmark"], args.years))
-    old = store.get("sp500_names", {})
-    names, failed = {}, []
-    industry = store.get("industry", {})
-    symbols = sorted({c["symbol"] for c in chains})
-    current = {c["symbol"] for c in chains if not c["spans"][-1][1]}
-    for i, symbol in enumerate(symbols, 1):
-        try:
-            meta = {}
-            try:
-                bars, splits = prices.fetch_yahoo(symbol, args.years, meta=meta)
-            except OSError as exc:
-                if getattr(exc, "code", None) != 404:
-                    raise
-                bars = []
-            if bars:
-                store.save_prices(symbol, bars, splits)
-                names[symbol] = [meta.get("longName") or meta.get("shortName"),
-                                 meta.get("instrumentType")]
-                if cik and symbol in cik:
-                    try:
-                        save_sec(store, symbol, cik[symbol], industry)
-                    except OSError as exc:  # 已离开指数的公司可能撤了财报记录，会在报告里列为没财报
-                        if getattr(exc, "code", None) != 404 or symbol in current:
-                            raise
-            elif symbol in current:
-                raise ValueError("没有行情")
-            elif symbol in old:
-                names[symbol] = old[symbol]  # 以前拿到过，退市后沿用旧数据
-        except Exception as exc:
-            failed.append(symbol)
-            if symbol in old:
-                names[symbol] = old[symbol]
-            print("  %s ✗ %s" % (symbol, exc))
-        if i % 50 == 0 or i == len(symbols):
-            print("  %d / %d" % (i, len(symbols)), flush=True)
-    for c in chains:
-        c["ok"] = c["symbol"] in names and sp500.same_company(c, *names[c["symbol"]])
-    store.put("industry", industry)
-    store.put("sp500_names", names)
-    store.put("sp500", {"chains": chains})
-    lost = [c for c in chains if not c["ok"]]
-    print("指数成分 %d 家，其中 %d 家没有可用行情（退市，或代码已换主人）。" % (len(chains), len(lost)))
-    if failed:
-        raise ValueError("更新失败：%s（旧数据保留，出计划前请重试）" % " ".join(failed))
-
-
 def cmd_update(args, cfg, store):
+    fundamentals, force = not args.no_fundamentals, getattr(args, "force", False)
     if cfg["universe"] == "sp500":
-        return update_sp500(args, cfg, store)
-    failed = []
-    cik = None if args.no_fundamentals else sec.ticker_map()
-    industry = store.get("industry", {})
-    for symbol in [cfg["benchmark"]] + cfg["universe"]:
-        try:
-            store.save_prices(symbol, *prices.fetch_yahoo(symbol, args.years))
-            if cik is not None and symbol != cfg["benchmark"]:
-                if symbol in cik:
-                    save_sec(store, symbol, cik[symbol], industry)
-                else:
-                    print("  %s 在 SEC 没有记录" % symbol)
-            print("  %s ✓" % symbol)
-        except Exception as exc:  # 单只失败不影响其他，最后汇总
-            failed.append(symbol)
-            print("  %s ✗ %s" % (symbol, exc))
-    store.put("industry", industry)
-    if failed:
-        raise ValueError("更新失败：%s（旧数据保留，出计划前请重试）" % " ".join(failed))
+        update.index(store, cfg["benchmark"], args.years, fundamentals, force)
+    else:
+        update.fixed(store, cfg["universe"], cfg["benchmark"], args.years, fundamentals, force)
 
 
 def cmd_import(args, cfg, store):
     store.save_prices(args.symbol.upper(), *prices.load_csv(args.path))
+    update.forget(store, args.symbol.upper())
     print("已导入 %s" % args.symbol.upper())
 
 
@@ -424,6 +347,7 @@ def build_parser():
     p = add("update", cmd_update, "拉取行情和财报")
     p.add_argument("--years", type=int, default=10)
     p.add_argument("--no-fundamentals", action="store_true")
+    p.add_argument("--force", action="store_true", help="已是最新的也重拉")
     p = add("import", cmd_import, "从 CSV 导入行情")
     p.add_argument("symbol")
     p.add_argument("path")
