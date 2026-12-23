@@ -1,6 +1,7 @@
 """SQLite 存储：行情、拆股、财报事实、账户状态、计划。"""
 import json
 import sqlite3
+import weakref
 from collections import namedtuple
 
 Bar = namedtuple("Bar", "date open high low close volume adj")  # open..close 只做过拆股调整
@@ -19,6 +20,7 @@ CREATE TABLE IF NOT EXISTS plans(id INTEGER PRIMARY KEY, asof TEXT, status TEXT,
 class Store:
     def __init__(self, path):
         self.db = sqlite3.connect(str(path))
+        self.close = weakref.finalize(self, self.db.close)  # 不显式关，回收时也会关
         self.db.executescript(SCHEMA)
 
     def save_prices(self, symbol, bars, splits=()):

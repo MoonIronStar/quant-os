@@ -3,7 +3,7 @@ import csv
 import json
 import urllib.parse
 import urllib.request
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 
 from ..store import Bar
 from . import http
@@ -55,9 +55,18 @@ def parse_yahoo(payload, now, meta=None):
 
 
 def load_csv(path):
-    """列：date,open,high,low,close,volume[,adj]。"""
-    with open(path, newline="", encoding="utf-8") as fh:
-        rows = [{k.strip().lower(): v for k, v in r.items()} for r in csv.DictReader(fh)]
-    bars = [Bar(r["date"], float(r["open"]), float(r["high"]), float(r["low"]), float(r["close"]),
-                float(r["volume"]), float(r.get("adj") or r["close"])) for r in rows]
+    """列：date,open,high,low,close,volume[,adj]。日期 YYYY-MM-DD，价格要大于 0。"""
+    bars = []
+    with open(path, newline="", encoding="utf-8-sig") as fh:
+        for line, raw in enumerate(csv.DictReader(fh), 2):
+            r = {(k or "").strip().lower(): v for k, v in raw.items()}
+            try:
+                day = date.fromisoformat(r["date"].strip()).isoformat()
+                o, h, l, c, v = (float(r[k]) for k in ("open", "high", "low", "close", "volume"))
+                adj = float(r.get("adj") or c)
+                if not min(o, h, l, c, adj) > 0:
+                    raise ValueError("价格要大于 0")
+            except (KeyError, TypeError, ValueError, AttributeError) as exc:
+                raise ValueError("CSV 第 %d 行读不了（%s）：%s" % (line, type(exc).__name__, exc))
+            bars.append(Bar(day, o, h, l, c, v, adj))
     return sorted(bars), []

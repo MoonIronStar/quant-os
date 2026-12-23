@@ -2,7 +2,7 @@
 import argparse
 import json
 import sys
-from datetime import datetime
+from datetime import date, datetime
 
 from . import backtest, compare, config, engine, ibcheck, live, notify, report, update
 from .data import demo, prices, sp500
@@ -28,6 +28,12 @@ def load_market(store, cfg):
         raise ValueError("没有指数成分数据，先运行 update")
     stocks = {s: one(s, spans) for s, spans in sp500.spans_by_symbol(members["chains"]).items()
               if store.bars(s)}
+    # 持仓和挂单即使查不到成分了也要能管（卖出、止损）；空区间表示不会再买。
+    for key in ("paper", "ib"):
+        account = store.get(key) or {}
+        for s in set(account.get("positions", {})) | {o["symbol"] for o in account.get("orders", [])}:
+            if s not in stocks and store.bars(s):
+                stocks[s] = one(s, [])
     return stocks, one(cfg["benchmark"])
 
 
@@ -36,6 +42,24 @@ def pool_notes(store, cfg, stocks, days, full=False):
     if cfg["universe"] != "sp500":
         return [report.FIXED_POOL]
     return sp500.notes(sp500.coverage(store.get("sp500"), stocks, days), full)
+
+
+def _ask(prompt):
+    """没有人应答（输入被关掉）就当作没同意。"""
+    try:
+        return input(prompt).strip()
+    except EOFError:
+        print()
+        return ""
+
+
+def _day(text):
+    try:
+        if date.fromisoformat(text).isoformat() == text:
+            return text
+    except ValueError:
+        pass
+    raise argparse.ArgumentTypeError("日期要写成 YYYY-MM-DD，不是 %r" % text)
 
 
 def cmd_init(args, cfg, store):
@@ -77,7 +101,7 @@ def cmd_screen(args, cfg, store):
             show(m["net_margin"], 100), show(m["momentum_12m"], 100)))
 
 
-def cmd_backtest(args, cfg, store):
+def cmd_backtest(args, cfg, store, report_name="backtest.html"):
     stocks, bench = load_market(store, cfg)
     result = backtest.run(stocks, bench, cfg, args.start, args.end)
     for line in report.stats_lines(result["stats"], result["benchmark_stats"]):
@@ -93,7 +117,7 @@ def cmd_backtest(args, cfg, store):
         print("  按卖出原因：")
         for line in report.text_table(table):
             print("  " + line)
-    out = config.home() / "backtest.html"
+    out = config.home() / report_name
     out.write_text(report.html_report(
         "回测报告", result["stats"], result["account"]["trades"], result["account"]["equity"],
         result["benchmark"], result["benchmark_stats"],
@@ -195,7 +219,7 @@ def cmd_weekly(args, cfg, store):
             cmd_update(argparse.Namespace(years=args.years, no_fundamentals=args.no_fundamentals),
                        cfg, store)
         plan_id, asof, actions, account, stocks, alerts = build_plan(cfg, store, args.broker)
-    except (ValueError, RuntimeError, OSError) as exc:
+    except Exception as exc:  # 不管什么错，定时任务没出计划都要让人知道
         _notify(cfg, notify.message([], problem=str(exc), detail=cfg["notify"]["detail"]))
         raise
     show_plan(plan_id, asof, actions, args.broker, alerts)
@@ -247,7 +271,7 @@ def cmd_resume(args, cfg, store):
         print("没有在急停中。")
         return
     print("急停于 %s：%s" % (halted["since"], halted["reason"]))
-    if input("输入 yes 恢复开仓：").strip() != "yes":
+    if _ask("输入 yes 恢复开仓：") != "yes":
         print("保持急停。")
         return
     store.put("halt", None)
@@ -263,7 +287,7 @@ def cmd_approve(args, cfg, store):
     for a in plan["actions"]:
         print("  " + live.describe(a))
     broker_name = plan["actions"][0]["broker"]
-    if input("输入 yes 确认下单（%s）：" % broker_name).strip() != "yes":
+    if _ask("输入 yes 确认下单（%s）：" % broker_name) != "yes":
         print("未执行。")
         return
     if broker_name == "paper":
@@ -360,7 +384,7 @@ def cmd_demo(args, cfg, _store):
     demo.load(store)
     print("以下是合成数据，只用来体验流程，收益数字没有任何意义。")
     cmd_screen(argparse.Namespace(date=None), cfg, store)
-    cmd_backtest(argparse.Namespace(start=None, end=None), cfg, store)
+    cmd_backtest(argparse.Namespace(start=None, end=None), cfg, store, "demo.html")
 
 
 def build_parser():
@@ -382,14 +406,14 @@ def build_parser():
     p = add("import", cmd_import, "从 CSV 导入行情")
     p.add_argument("symbol")
     p.add_argument("path")
-    add("screen", cmd_screen, "筛选并排名").add_argument("--date")
+    add("screen", cmd_screen, "筛选并排名").add_argument("--date", type=_day)
     p = add("backtest", cmd_backtest, "回测")
-    p.add_argument("--start")
-    p.add_argument("--end")
+    p.add_argument("--start", type=_day)
+    p.add_argument("--end", type=_day)
     p = add("compare", cmd_compare, "多套规则对比；--split 做样本外检验")
-    p.add_argument("--start")
-    p.add_argument("--end")
-    p.add_argument("--split", action="append", default=[],
+    p.add_argument("--start", type=_day)
+    p.add_argument("--end", type=_day)
+    p.add_argument("--split", action="append", default=[], type=_day,
                    help="分段日期 YYYY-MM-DD，之前挑规则、之后检验；可重复给多个")
     p.add_argument("--pick", choices=sorted(compare.PICKS), default="sharpe", help="训练段按什么挑")
     p.add_argument("--variants", help="自定义规则 JSON：{名字: {strategy/regime/screen}}")
@@ -417,10 +441,15 @@ def build_parser():
 
 def main(argv=None):
     args = build_parser().parse_args(argv)
+    store = None
     try:
         cfg = config.load(args.config)
-        args.fn(args, cfg, Store(config.home() / "qos.db"))
+        store = Store(config.home() / "qos.db")
+        args.fn(args, cfg, store)
     except (ValueError, RuntimeError, OSError) as exc:
         print("错误：%s" % exc, file=sys.stderr)
         return 1
+    finally:
+        if store:
+            store.close()
     return 0

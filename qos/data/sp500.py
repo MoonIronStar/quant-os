@@ -7,6 +7,8 @@ import io
 import re
 import urllib.request
 
+from . import http
+
 BASE = "https://raw.githubusercontent.com/fja05680/sp500/master/"
 INTERVALS = BASE + "S%26P%20500%20Ticker%20Intervals.csv"  # [start_date, end_date)
 CHANGES = BASE + "inputs/sp500_changes.csv"
@@ -24,8 +26,7 @@ ALIASES = {"PG&E Corporation": "Pacific Gas & Electric Company",
 def download():
     def get(url):
         req = urllib.request.Request(url, headers={"User-Agent": "quant-os"})
-        with urllib.request.urlopen(req, timeout=60) as resp:
-            return resp.read().decode("utf-8")
+        return http.fetch(req, timeout=60)[0].decode("utf-8")
     return get(INTERVALS), get(CHANGES)
 
 
