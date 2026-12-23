@@ -39,10 +39,27 @@ def check_drawdown(account, value, day, cfg):
         account["peak"] = value  # 熔断结束后从新基准计算
 
 
+def size_factor(account, value, risk):
+    """防守开关给新买单打的折扣（≤1）：连亏减半；回撤每满 10% 再打八折。"""
+    factor = 1.0
+    streak = risk.get("loss_streak")
+    if streak:
+        recent = account["trades"][-streak:]
+        if len(recent) == streak and all(t["pnl"] <= 0 for t in recent):
+            factor *= 0.5  # 出现一笔盈利就恢复
+    if risk.get("drawdown_scaling"):
+        peak = max(account["peak"], value)
+        factor *= 0.8 ** int((1 - value / peak) / 0.10 + 1e-9)
+    return factor
+
+
 def decide(account, stocks, benchmark, asof, cfg):
     """按 asof 收盘后的信息给出下一个交易日的订单。只读账户，不改账户。"""
     risk, rules = cfg["risk"], cfg["strategy"]
     actions, leaving = [], set()
+    # 数据不够（None）不算转弱：不开新仓，但也不因此卖出。
+    market = strategy.evaluate(cfg["regime"], benchmark, asof) if cfg.get("regime") else True
+    bail = bool(risk.get("regime_exit")) and market is False
     for symbol, pos in sorted(account["positions"].items()):
         if symbol not in stocks:
             raise ValueError("持仓 %s 不在股票池里，没法管理它：先加回 universe" % symbol)
@@ -51,6 +68,8 @@ def decide(account, stocks, benchmark, asof, cfg):
         reason = None
         if price <= pos["stop"]:
             reason = "stop"
+        elif bail:
+            reason = "regime"
         elif strategy.should_exit(rules, stock, asof):
             reason = "signal"
         if reason:
@@ -60,7 +79,7 @@ def decide(account, stocks, benchmark, asof, cfg):
 
     if asof < account["halt_until"]:
         return actions
-    if cfg.get("regime") and strategy.evaluate(cfg["regime"], benchmark, asof) is not True:
+    if market is not True:
         return actions
 
     # 券商端没成交完的买单同样占名额、行业和现金（回测和模拟盘没有这一项）。
@@ -70,6 +89,7 @@ def decide(account, stocks, benchmark, asof, cfg):
     if slots <= 0:
         return actions
     value = equity(account, stocks, asof)
+    factor = size_factor(account, value, risk)
     cash = account["cash"] + sum(a["qty"] * a["price"] for a in actions)
     cash -= sum(o["qty"] * (o["limit"] or stocks[o["symbol"]].close(asof))
                 for o in pending if o["limit"] or o["symbol"] in stocks)
@@ -99,8 +119,8 @@ def decide(account, stocks, benchmark, asof, cfg):
             distance = risk["atr_multiple"] * atr / price
             # 只收紧：止损不会比默认更宽，仓位不会比默认更大。
             stop_dist, size_dist = min(stop_dist, distance), max(size_dist, distance)
-        by_risk = value * risk["risk_per_trade"] / (price * size_dist)
-        by_cap = value * risk["max_position"] / limit
+        by_risk = value * factor * risk["risk_per_trade"] / (price * size_dist)
+        by_cap = value * factor * risk["max_position"] / limit
         by_cash = (cash - cfg["costs"]["min_commission"]) / (limit * 1.005)
         qty = math.floor(min(by_risk, by_cap, by_cash))
         if qty < 1:

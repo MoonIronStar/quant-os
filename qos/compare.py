@@ -6,7 +6,8 @@ from . import backtest, config
 # 规则之间只许换这些；风控和成本保持一致，对比才公平。
 ALLOWED = ("strategy", "regime", "screen", "risk")
 # risk 里只能开关这几个“打开后只会比默认更严”的选项，挑参数碰不到止损、仓位和熔断。
-RISK_SWITCHES = ("atr_multiple", "max_per_industry", "earnings_blackout_days")
+RISK_SWITCHES = ("atr_multiple", "max_per_industry", "earnings_blackout_days",
+                 "regime_exit", "drawdown_scaling", "loss_streak")
 PICKS = {"sharpe": "夏普", "cagr": "年化"}
 CURRENT = "当前配置"
 

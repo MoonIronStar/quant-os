@@ -52,7 +52,7 @@ def stats_lines(stats, bench=None):
     return out
 
 
-REASONS = {"stop": "止损", "signal": "卖出信号", "delisted": "退市", "ib": "IB 成交"}
+REASONS = {"stop": "止损", "signal": "卖出信号", "regime": "大盘转弱", "delisted": "退市", "ib": "IB 成交"}
 
 
 def reason_table(stats):
