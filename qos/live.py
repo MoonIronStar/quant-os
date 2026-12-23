@@ -75,11 +75,23 @@ def _rescale(account, stocks, upto):
                     record[key] *= k
 
 
+def _looks_stopped(store, stock, pos, since, asof):
+    """现价在止损附近、这期间最低价碰过止损、或有止损价附近的卖出成交，任一成立。"""
+    line = pos["stop"]
+    if stock.close(asof) <= line * 1.02:
+        return True
+    lows = (stock.bar(d) for d in stock.dates if since and since < d <= asof)
+    if any(bar and bar[2] <= line for bar in lows):
+        return True
+    return any(f["symbol"] == stock.symbol and f["side"] == "SELL" and f["time"][:10] >= since
+               and f["price"] <= line * 1.02 for f in store.get("ib_fills", {}).values())
+
+
 def ib_account(store, broker, stocks, benchmark, cfg):
     """以券商持仓为准，叠加本地记录的最高价、熔断状态。返回 (账户, 需要补挂/上移的止损)。"""
     value, cash, positions, stops = broker.snapshot()
     local = store.get("ib") or engine.new_account(value)
-    asof = benchmark.dates[-1]
+    asof, last = benchmark.dates[-1], local["asof"]
     # 拆股后本地记的最高价、止损价要先换到新口径，否则会以为跌破了止损。
     gone = set(local["positions"]) - set(stocks)
     if not gone:
@@ -97,13 +109,14 @@ def ib_account(store, broker, stocks, benchmark, cfg):
             stop = max(stop, high * (1 - cfg["risk"]["trailing_pct"]))
         held[symbol] = {"qty": qty, "entry": cost, "date": old.get("date", asof), "high": high,
                         "stop": stop, "risk": cost * cfg["risk"]["stop_pct"], "fee": 0}
-    # 上次持有、现在没了、券商端也没有挂单的，按止损离场处理，进入冷却期（宁可保守）。
+    # 上次持有、现在没了的，只要像是止损离场就进入冷却期（宁可保守）。
     for symbol in set(local["positions"]) - set(held):
-        old = local["positions"][symbol]
-        if symbol in stocks and stocks[symbol].close(asof) <= old["stop"] * 1.02:
+        if symbol in stocks and _looks_stopped(store, stocks[symbol], local["positions"][symbol],
+                                               last, asof):
             local["cooldown"][symbol] = engine.later(asof, cfg["risk"]["reentry_days"])
     curve = [p for p in local["equity"] if p[0] < asof]
-    local.update(cash=cash, positions=held, asof=asof, equity=curve + [[asof, value]])
+    local.update(cash=cash, positions=held, asof=asof, equity=curve + [[asof, value]],
+                 pending=broker.pending_buys())
     _remember_prices(local, stocks)
     engine.check_drawdown(local, value, asof, cfg)
     store.put("ib", local)
@@ -115,9 +128,19 @@ def ib_account(store, broker, stocks, benchmark, cfg):
 
 
 def record_fills(store, fills):
-    """券商只保留最近几天的成交，每次连上都攒下来。按成交编号去重。"""
+    """券商只保留最近几天的成交，每次连上都攒下来。按成交编号去重。
+
+    IB 更正一笔成交时发一个只有末段版本号不同的新编号：只留版本最高的。
+    """
     known = store.get("ib_fills", {})
-    known.update({f["id"]: f for f in fills})
+    for f in fills:
+        base = f["id"].rsplit(".", 1)[0]
+        older = [k for k in known if k.rsplit(".", 1)[0] == base]
+        if any(k > f["id"] for k in older):
+            continue
+        for k in older:
+            del known[k]
+        known[f["id"]] = f
     store.put("ib_fills", known)
 
 

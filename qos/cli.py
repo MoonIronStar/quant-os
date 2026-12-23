@@ -4,7 +4,7 @@ import json
 import sys
 from datetime import datetime
 
-from . import backtest, compare, config, engine, live, notify, report, update
+from . import backtest, compare, config, engine, ibcheck, live, notify, report, update
 from .data import demo, prices, sp500
 from .market import Stock
 from .screener import screen
@@ -138,6 +138,16 @@ def _connect_ib(cfg):
     return IBBroker(cfg["ib"])
 
 
+def cmd_ibcheck(args, cfg, store):
+    """IB 模拟账户联调清单。下单逐步确认，真实账户一律拒绝。"""
+    results = ibcheck.run(cfg)
+    out = config.home() / "ibcheck.txt"
+    out.write_text("\n".join(line for _, _, line in results) + "\n", encoding="utf-8")
+    print("结果：%s" % out)
+    if any(ok is False for _, ok, _ in results):
+        raise ValueError("有步骤没通过，测试股票可能还有持仓或挂单，到 IB 里核对")
+
+
 def build_plan(cfg, store, broker_name):
     """出一份计划（不下单）。返回 (编号, 日期, 动作, 账户, 行情, 提醒)。"""
     stocks, bench = load_market(store, cfg)
@@ -219,11 +229,13 @@ def cmd_halt(args, cfg, store):
         return
     broker = _connect_ib(cfg)
     try:
-        cancelled = broker.cancel_buys()
+        cancelled, stuck = broker.cancel_buys()
         _, _, positions, stops = broker.snapshot()
     finally:
         broker.close()
     print("IB 撤买单：%s" % (" ".join(cancelled) or "没有"))
+    if stuck:
+        print("⚠ 这些买单没撤掉（别的 client_id 或手动下的），到 IB 里手动撤：%s" % " ".join(stuck))
     bare = sorted(s for s, (qty, _) in positions.items() if stops.get(s, (0, 0))[1] < qty)
     if bare:
         print("⚠ 这些持仓的止损单不够数，马上 plan --broker ib 补挂：%s" % " ".join(bare))
@@ -261,11 +273,30 @@ def cmd_approve(args, cfg, store):
     broker = _connect_ib(cfg)
     try:
         store.set_plan_status(plan["id"], "submitting")  # 中途出错也不能整单重发
-        for a in plan["actions"]:
-            print("  " + broker.submit(a))
+        failed = _submit_all(broker, plan["actions"])
+        if failed:
+            raise ValueError("没全部提交成功：%s。到 IB 里核对，然后重新 plan。" % "、".join(failed))
         store.set_plan_status(plan["id"], "approved")
     finally:
         broker.close()
+
+
+def _submit_all(broker, actions):
+    """逐个提交；一个出错不耽误其余的卖单和止损，但卖单或止损出过错就不再开新仓。"""
+    failed, unprotected = [], False
+    for a in actions:
+        name = "%s %s" % (a["side"], a["symbol"])
+        if a["side"] == "BUY" and unprotected:
+            print("  %s 没提交：前面有卖单或止损出错" % name)
+            failed.append(name)
+            continue
+        try:
+            print("  " + broker.submit(a))
+        except Exception as exc:  # ib_async 的异常类型不固定
+            print("  %s ✗ %s" % (name, exc))
+            failed.append(name)
+            unprotected = unprotected or a["side"] != "BUY"
+    return failed
 
 
 def cmd_skip(args, cfg, store):
@@ -377,6 +408,7 @@ def build_parser():
     p.add_argument("reason")
     p.add_argument("--broker", choices=["paper", "ib"], default="paper")
     add("resume", cmd_resume, "解除急停")
+    add("ibcheck", cmd_ibcheck, "IB 模拟账户联调清单（只认 DU 账户，逐步确认）")
     p = add("note", cmd_note, "给一笔成交写笔记")
     p.add_argument("trade", type=int)
     p.add_argument("text")

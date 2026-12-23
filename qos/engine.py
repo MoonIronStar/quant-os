@@ -63,15 +63,19 @@ def decide(account, stocks, benchmark, asof, cfg):
     if cfg.get("regime") and strategy.evaluate(cfg["regime"], benchmark, asof) is not True:
         return actions
 
-    held = set(account["positions"])
+    # 券商端没成交完的买单同样占名额、行业和现金（回测和模拟盘没有这一项）。
+    pending = account.get("pending", [])
+    held = set(account["positions"]) | {o["symbol"] for o in pending}
     slots = risk["max_positions"] - len(held - leaving)
     if slots <= 0:
         return actions
     value = equity(account, stocks, asof)
     cash = account["cash"] + sum(a["qty"] * a["price"] for a in actions)
+    cash -= sum(o["qty"] * (o["limit"] or stocks[o["symbol"]].close(asof))
+                for o in pending if o["limit"] or o["symbol"] in stocks)
     candidates = {s: st for s, st in stocks.items()
                   if s not in held and account["cooldown"].get(s, "") <= asof and st.bar(asof)}
-    per_industry = Counter(stocks[s].industry for s in held - leaving)
+    per_industry = Counter(stocks[s].industry for s in held - leaving if s in stocks)
     ranked = screen(candidates, asof, cfg["screen"], benchmark)
     for symbol, score, _ in ranked[:cfg["screen"]["top_n"]]:
         if slots <= 0:

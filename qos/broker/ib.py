@@ -2,6 +2,10 @@
 
 状态：实验性，尚未对真实 IB Gateway 联调过。默认只允许模拟账户（DU 开头）。
 """
+import asyncio
+
+
+REJECTED = ("Inactive", "Cancelled", "ApiCancelled")
 
 
 class LiveAccountBlocked(RuntimeError):
@@ -17,6 +21,7 @@ def _lib():
 
 
 CONNECT_TRIES = 3
+CANCEL_WAITS = 5  # 撤单确认最多再等几秒
 
 
 def _ib_symbol(symbol):
@@ -35,7 +40,8 @@ class IBBroker:
             try:
                 self.ib.connect(cfg["host"], cfg["port"], clientId=cfg["client_id"])
                 break
-            except OSError as exc:  # 包括超时和拒绝连接
+            # 3.11 以前 asyncio 的超时不是 OSError 的子类。
+            except (OSError, asyncio.TimeoutError) as exc:
                 if attempt == CONNECT_TRIES - 1:
                     raise RuntimeError("连不上 IB Gateway %s:%s：%s" % (cfg["host"], cfg["port"], exc))
                 self.ib.sleep(2 * (attempt + 1))
@@ -92,15 +98,32 @@ class IBBroker:
                         "fee": float(report.commission) if report and report.commission else 0.0})
         return out
 
+    def _buys(self):
+        return [t for t in self._all_open() if t.order.action == "BUY"]
+
     def cancel_buys(self):
-        """急停用：撤掉所有买单，不动卖单和止损单。返回撤单的代码。"""
-        done = []
-        for trade in self._all_open():
-            if trade.order.action == "BUY":
-                self.ib.cancelOrder(trade.order)
-                done.append(_our_symbol(trade.contract))
+        """急停用：撤掉所有买单，不动卖单和止损单。返回 (撤掉的代码, 还挂着的代码)。"""
+        asked = self._buys()
+        for trade in asked:
+            self.ib.cancelOrder(trade.order)
         self.ib.sleep(1)
-        return sorted(done)
+        # 别的 client_id 或手动下的单撤不动，要让人知道。
+        stuck = sorted(_our_symbol(t.contract) for t in self._buys())
+        done = sorted(_our_symbol(t.contract) for t in asked)
+        for symbol in stuck:
+            if symbol in done:
+                done.remove(symbol)
+        return done, stuck
+
+    def pending_buys(self):
+        """没成交完的买单：占持仓名额和现金。"""
+        out = []
+        for t in self._buys():
+            status = getattr(t, "orderStatus", None)
+            qty = getattr(status, "remaining", None) or t.order.totalQuantity
+            limit = t.order.lmtPrice if t.order.orderType == "LMT" else None
+            out.append({"symbol": _our_symbol(t.contract), "qty": qty, "limit": limit})
+        return out
 
     def _contract(self, symbol):
         contract = self.lib.Stock(_ib_symbol(symbol), "SMART", "USD")
@@ -113,6 +136,12 @@ class IBBroker:
             self.ib.cancelOrder(trade.order)
         if trades:
             self.ib.sleep(1)
+
+    def _place(self, contract, *orders):
+        """下单并确认没被拒。返回被拒的订单类型。"""
+        trades = [self.ib.placeOrder(contract, order) for order in orders]
+        self.ib.sleep(1)
+        return [o.orderType for o, t in zip(orders, trades) if t.orderStatus.status in REJECTED]
 
     def submit(self, action):
         lib, side, symbol = self.lib, action["side"], action["symbol"]
@@ -128,17 +157,30 @@ class IBBroker:
             # 止损单和买单绑在一起发到券商端：电脑关机也有效。
             stop = lib.StopOrder("SELL", qty, round(action["stop"], 2), tif="GTC",
                                  parentId=parent.orderId, transmit=True)
-            self.ib.placeOrder(contract, parent)
-            self.ib.placeOrder(contract, stop)
+            rejected = self._place(contract, parent, stop)
+            if rejected:
+                self._cancel(self._open_orders(symbol, "BUY"))  # 不留没有止损的买单
+                raise RuntimeError("IB 拒绝了 %s 的买单或止损单（%s），已撤买单" % (
+                    symbol, "/".join(rejected)))
         elif side == "SELL":
             contract = self._contract(symbol)
             self._cancel(self._open_orders(symbol))
+            for _ in range(CANCEL_WAITS):  # “撤单中”的单子还会列出来一会儿
+                if not self._open_orders(symbol, "SELL"):
+                    break
+                self.ib.sleep(1)
+            if self._open_orders(symbol, "SELL"):
+                # 旧卖单还在就再下市价单，两张都成交会卖成空头。
+                raise RuntimeError("%s 原有卖单撤不掉，没下新卖单，到 IB 里处理" % symbol)
             # 出计划后止损可能已经成交：只卖现在还持有的，绝不卖成空头。
             qty = min(action["qty"], self._position(symbol))
             if qty <= 0:
                 return "跳过：%s 已经没有持仓" % symbol
-            self.ib.placeOrder(contract, lib.MarketOrder("SELL", qty, tif="DAY"))
+            if self._place(contract, lib.MarketOrder("SELL", qty, tif="DAY")):
+                raise RuntimeError("IB 拒绝了 %s 的卖单，原止损已撤：现在没有止损，马上到 IB 里处理" % symbol)
         elif side == "STOP":
+            if any(t.order.orderType != "STP" for t in self._open_orders(symbol, "SELL")):
+                return "跳过：%s 有卖单在途，不再挂止损" % symbol
             # 先撤没成交完的买单（会连带撤掉它的子止损单），再按实际持仓挂止损。
             self._cancel(self._open_orders(symbol, "BUY"))
             stops = self._open_orders(symbol, "SELL", "STP")
@@ -150,11 +192,12 @@ class IBBroker:
             if stops:
                 self._cancel(stops[1:])
                 stops[0].order.auxPrice, stops[0].order.totalQuantity = price, qty
-                self.ib.placeOrder(stops[0].contract, stops[0].order)
+                rejected = self._place(stops[0].contract, stops[0].order)
             else:
-                self.ib.placeOrder(self._contract(symbol),
-                                   lib.StopOrder("SELL", qty, price, tif="GTC"))
+                rejected = self._place(self._contract(symbol),
+                                       lib.StopOrder("SELL", qty, price, tif="GTC"))
+            if rejected:
+                raise RuntimeError("IB 拒绝了 %s 的止损单：可能没有止损保护，马上到 IB 里核对" % symbol)
         else:
             raise ValueError("不认识的动作 %s" % side)
-        self.ib.sleep(1)
         return "已提交 %s %s %s" % (side, qty, symbol)

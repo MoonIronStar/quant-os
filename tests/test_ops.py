@@ -74,6 +74,9 @@ class PaperAdjustment(unittest.TestCase):
             def snapshot(self):
                 return 1000, 0, {"X": (40, 25.0)}, {"X": (23.0, 40)}
 
+            def pending_buys(self):
+                return []
+
         days = ["2024-01-02", "2024-01-03", "2024-01-04"]
         out, raises = live.ib_account(store, Broker(), {"X": flat(days, 25)}, flat(days, 1, "SPY"),
                                       cfg())
