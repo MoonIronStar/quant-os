@@ -4,7 +4,7 @@ import json
 import sys
 from datetime import date, datetime
 
-from . import backtest, compare, config, engine, ibcheck, live, notify, report, update
+from . import backtest, compare, config, engine, ibcheck, live, notify, report, strategy, update
 from .data import demo, prices, sp500
 from .market import Stock
 from .screener import screen
@@ -372,6 +372,27 @@ def cmd_note(args, cfg, store):
     store.put("paper", account)
 
 
+CORE = {"us": "SPY", "intl": "EFA", "bond": "IEF", "cash": "BIL"}
+
+
+def cmd_core(args, cfg, store):
+    """核心仓本月目标比例。只显示，不下单，也不进个股账户。"""
+    assets = {k: Stock(s, prices.fetch_yahoo(s, 3)[0]) for k, s in CORE.items()}
+    asof = args.date or min(a.dates[-1] for a in assets.values())
+    sleeves = strategy.core_sleeves(assets, asof)
+    if sleeves is None:
+        raise ValueError("行情不够算出 %s 的信号" % asof)
+    month_end = min(a.frame("M")[0][a.last_closed("M", asof)] for a in assets.values())
+    print("按 %s 月末收盘（下次看：下个月末之后）" % month_end)
+    for name, key in sleeves:
+        print("  %s → %s" % (name, CORE[key]))
+    print("目标比例：")
+    for key, weight in sorted(strategy.core_weights(assets, asof).items(), key=lambda x: -x[1]):
+        money = "" if args.value is None else "  约 %s" % format(round(args.value * weight), ",")
+        print("  %s %.0f%%%s" % (CORE[key], weight * 100, money))
+    print("这份清单没有止损，靠每月换仓控制风险；历史最大回撤约 25%，牛市里会落后 SPY。")
+
+
 def cmd_demo(args, cfg, _store):
     # 演示固定用默认规则和内存数据库，不碰个人配置和数据。
     cfg = config.merge(config.DEFAULT, {"universe": demo.SYMBOLS})
@@ -393,6 +414,9 @@ def build_parser():
         return p
 
     add("init", cmd_init, "生成个人配置")
+    p = add("core", cmd_core, "核心仓（指数防守配置）本月目标比例，只看不下单")
+    p.add_argument("--date", type=_day)
+    p.add_argument("--value", type=float, help="核心仓金额，换算成各标的金额")
     add("demo", cmd_demo, "离线演示：筛选 + 回测")
     p = add("update", cmd_update, "拉取行情和财报")
     p.add_argument("--years", type=int, default=10)

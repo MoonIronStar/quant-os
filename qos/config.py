@@ -56,6 +56,9 @@ DEFAULT = {
         "atr_multiple": None,             # 如 2.5：止损 = min(stop_pct, 2.5×ATR)；波动大的少买
         "max_per_industry": None,         # 同一行业（SEC 大类）最多持几只
         "earnings_blackout_days": None,   # 预计这么多天内发财报就不买
+        "regime_exit": None,              # true：大盘转弱时清仓（默认只停止开新仓）
+        "drawdown_scaling": None,         # true：净值回撤每满 10%，新仓缩小 20%
+        "loss_streak": None,              # 如 3：连亏这么多笔后新仓减半，盈利一笔恢复
     },
     "costs": {"per_share": 0.005, "min_commission": 1.0, "slippage_bps": 5},
     "initial_cash": 100000,
@@ -155,7 +158,10 @@ def validate(cfg: dict) -> dict:
     for key, value in cfg["costs"].items():
         _check(key.startswith("_") or _number(value) and value >= 0, "costs.%s 不能为负" % key)
     for key, value in cfg["risk"].items():
-        _check(key.startswith("_") or value is None or _number(value), "risk.%s 要是数字" % key)
+        if key in ("regime_exit", "drawdown_scaling"):
+            _check(value is None or isinstance(value, bool), "risk.%s 只能写 true / false / null" % key)
+        else:
+            _check(key.startswith("_") or value is None or _number(value), "risk.%s 要是数字" % key)
     for key in ("risk_per_trade", "stop_pct", "max_position", "max_chase", "max_drawdown"):
         _check(_number(cfg["risk"][key]), "risk.%s 要是数字" % key)
     for key in ("halt_days", "reentry_days"):
@@ -180,6 +186,9 @@ def validate(cfg: dict) -> dict:
     for key in ("atr_multiple", "max_per_industry", "earnings_blackout_days"):
         if risk[key] is not None and not risk[key] > 0:
             raise ValueError("risk.%s 要么是正数，要么是 null（关闭）" % key)
+    if risk["loss_streak"] is not None:
+        _check(_whole(risk["loss_streak"], 1), "risk.loss_streak 要是正整数或 null")
+    _check(not risk["regime_exit"] or cfg["regime"] is not None, "risk.regime_exit 需要配置 regime")
     if not isinstance(risk["atr_period"], int) or risk["atr_period"] < 2:
         raise ValueError("risk.atr_period 必须是不小于 2 的整数")
     for side in ("entry", "exit"):
