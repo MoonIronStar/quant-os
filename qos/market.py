@@ -58,13 +58,11 @@ class Stock:
         ends = self.frame(timeframe)[0]
         key = indicators.period_key(asof, timeframe)
         i = bisect_right(ends, asof) - 1
-        # 含 asof 的那根可能结束在 asof 之后（回看历史时），那根当时还没走完。
+        # 含 asof 的那根可能结束在 asof 之后（回看历史时），那根当时还没走完，上面已经排除；
+        # 结束日 <= asof 但所在周期还有交易日的，也要退一根。
         if i >= 0 and indicators.period_key(ends[i], timeframe) == key \
                 and not indicators.period_closed(asof, timeframe):
             i -= 1
-        elif i + 1 < len(ends) and indicators.period_key(ends[i + 1], timeframe) == key \
-                and indicators.period_closed(asof, timeframe):
-            i += 1
         return i
 
     def series(self, kind, period, timeframe):

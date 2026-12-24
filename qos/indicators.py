@@ -1,5 +1,7 @@
 """指标与周期合成。全部是因果指标：第 k 根的值只依赖前 k 根。"""
-from datetime import date, timedelta
+from datetime import date
+
+from . import nyse
 
 
 def ema(values, period):
@@ -32,16 +34,11 @@ def period_key(day, timeframe):
 
 
 def period_closed(asof, timeframe):
-    """asof 所在周期在 asof 收盘后是否已走完。节假日提前收周，会到下一个交易日才认。"""
-    d = date.fromisoformat(asof)
+    """asof 收盘后，它所在的周 / 月是否已经没有交易日了（按美股休市日）。"""
     if timeframe == "D":
         return True
-    if timeframe == "W":
-        return d.weekday() >= 4
-    nxt = d + timedelta(days=1)
-    while nxt.weekday() >= 5:
-        nxt += timedelta(days=1)
-    return nxt.month != d.month
+    d = date.fromisoformat(asof)
+    return period_key(nyse.next_session(d).isoformat(), timeframe) != period_key(asof, timeframe)
 
 
 def resample(dates, closes, timeframe):
