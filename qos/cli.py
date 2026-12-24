@@ -4,7 +4,7 @@ import json
 import sys
 from datetime import date, datetime
 
-from . import backtest, compare, config, engine, ibcheck, live, notify, report, strategy, update
+from . import backtest, compare, config, core, engine, ibcheck, live, notify, report, update
 from .data import demo, prices, sp500
 from .market import Stock
 from .screener import screen
@@ -219,6 +219,9 @@ def cmd_weekly(args, cfg, store):
             cmd_update(argparse.Namespace(years=args.years, no_fundamentals=args.no_fundamentals),
                        cfg, store)
         plan_id, asof, actions, account, stocks, alerts = build_plan(cfg, store, args.broker)
+        if cfg["core"]["weekly"] and not args.no_update:
+            problem = refresh_core(cfg, store)
+            alerts += [problem] if problem else []
     except Exception as exc:  # 不管什么错，定时任务没出计划都要让人知道
         _notify(cfg, notify.message([], problem=str(exc), detail=cfg["notify"]["detail"]))
         raise
@@ -229,9 +232,18 @@ def cmd_weekly(args, cfg, store):
     out.write_text(report.weekly_html({
         "asof": asof, "alerts": alerts, "positions": positions,
         "actions": [live.describe(a) for a in actions],
+        "core": core_lines(cfg, store),
         "stats": backtest.stats(account["equity"], account["trades"])}), encoding="utf-8")
     print("周报：%s" % out)
     _notify(cfg, notify.message(actions, bool(store.get("halt")), detail=cfg["notify"]["detail"]))
+
+
+def core_lines(cfg, store):
+    """上次算好的核心仓建议；关掉了或还没算过就是空的。"""
+    snap = store.get("core")
+    if not cfg["core"]["weekly"] or not snap:
+        return []
+    return ["数据截至 %s" % snap["asof"]] + core.lines(snap, cfg["core"]["value"])
 
 
 def _notify(cfg, text):
@@ -372,25 +384,33 @@ def cmd_note(args, cfg, store):
     store.put("paper", account)
 
 
-CORE = {"us": "SPY", "intl": "EFA", "bond": "IEF", "cash": "BIL"}
-
-
 def cmd_core(args, cfg, store):
     """核心仓本月目标比例。只显示，不下单，也不进个股账户。"""
-    assets = {k: Stock(s, prices.fetch_yahoo(s, 3)[0]) for k, s in CORE.items()}
-    asof = args.date or min(a.dates[-1] for a in assets.values())
-    sleeves = strategy.core_sleeves(assets, asof)
-    if sleeves is None:
-        raise ValueError("行情不够算出 %s 的信号" % asof)
-    month_end = min(a.frame("M")[0][a.last_closed("M", asof)] for a in assets.values())
-    print("按 %s 月末收盘（下次看：下个月末之后）" % month_end)
-    for name, key in sleeves:
-        print("  %s → %s" % (name, CORE[key]))
-    print("目标比例：")
-    for key, weight in sorted(strategy.core_weights(assets, asof).items(), key=lambda x: -x[1]):
-        money = "" if args.value is None else "  约 %s" % format(round(args.value * weight), ",")
-        print("  %s %.0f%%%s" % (CORE[key], weight * 100, money))
-    print("这份清单没有止损，靠每月换仓控制风险；历史最大回撤约 25%，牛市里会落后 SPY。")
+    if args.history:
+        print("长历史（单边 5bp，未计税；夏普按超过现金的部分算）：")
+        for label, rows in core.history(config.home() / "core_cache"):
+            print("  " + label)
+            table = [["规则", "年化", "最大回撤", "夏普", "最长套牢(年)"]] + [
+                [name, "%.1f%%" % (c * 100), "%.1f%%" % (d * 100), "%.2f" % sh, "%.1f" % u]
+                for name, (c, d, sh, u) in rows]
+            for line in report.text_table(table):
+                print("  " + line)
+        print("核心仓的组合是看过结果后挑的，没有样本外证明。")
+        return
+    snap = core.snapshot(core.fetch(), date.today(), args.date)
+    if not args.date:
+        store.put("core", snap)
+    value = args.value if args.value is not None else cfg["core"]["value"]
+    for line in core.lines(snap, value):
+        print(line)
+
+
+def refresh_core(cfg, store):
+    """周报顺带更新核心仓建议。失败只提醒，不影响个股计划。返回提醒文字或 None。"""
+    try:
+        store.put("core", core.snapshot(core.fetch(), date.today()))
+    except Exception as exc:  # 网络、限流、数据问题都一样处理
+        return "核心仓建议没更新（%s）。" % exc
 
 
 def cmd_demo(args, cfg, _store):
@@ -417,6 +437,7 @@ def build_parser():
     p = add("core", cmd_core, "核心仓（指数防守配置）本月目标比例，只看不下单")
     p.add_argument("--date", type=_day)
     p.add_argument("--value", type=float, help="核心仓金额，换算成各标的金额")
+    p.add_argument("--history", action="store_true", help="长历史回测（首次要下载约 30 年数据）")
     add("demo", cmd_demo, "离线演示：筛选 + 回测")
     p = add("update", cmd_update, "拉取行情和财报")
     p.add_argument("--years", type=int, default=10)

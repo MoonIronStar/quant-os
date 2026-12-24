@@ -57,6 +57,15 @@ class Web(unittest.TestCase):
         return {"cash": 1000.0, "positions": {}, "orders": [], "trades": [], "peak": 1000.0,
                 "halt_until": "", "cooldown": {}, "equity": [], "asof": ""}
 
+    def test_core_advice_is_shown_without_any_form(self):
+        self.assertNotIn("核心仓", self.call("?key=" + self.app.key)[1])
+        self.store.put("core", {"asof": "2024-03-15", "month_end": "2024-02-29",
+                                "sleeves": [["趋势", "SPY"]], "weights": {"SPY": 1.0},
+                                "warnings": []})
+        page = self.call("?key=" + self.app.key)[1]
+        self.assertIn("核心仓（只看不下单）", page)
+        self.assertIn("SPY 100%", page)
+
     def status(self, plan_id):
         return self.store.plan(plan_id)["status"]
 
