@@ -62,6 +62,8 @@ DEFAULT = {
     },
     "costs": {"per_share": 0.005, "min_commission": 1.0, "slippage_bps": 5},
     "initial_cash": 100000,
+    # 核心仓（指数配置）：周报里带上本月建议；value 是这部分打算放多少钱，只用来换算金额。
+    "core": {"weekly": True, "value": None},
     # 每周例行跑完的提醒。url：把文字 POST 过去；command：本机命令，文字作为最后一个参数。
     "notify": {"url": "", "command": [], "detail": False},
     "ib": {"host": "127.0.0.1", "port": 4002, "client_id": 17, "allow_live": False},
@@ -154,6 +156,10 @@ def validate(cfg: dict) -> dict:
     command = notify["command"]
     _check(isinstance(command, list) and all(isinstance(c, str) for c in command),
            'notify.command 要写成列表，如 ["notify-send", "quant-os"]')
+    core = cfg["core"]
+    _check(isinstance(core["weekly"], bool), "core.weekly 只能写 true 或 false")
+    _check(core["value"] is None or _number(core["value"]) and core["value"] > 0,
+           "core.value 要是正数或 null")
     _check(_number(cfg["initial_cash"]) and cfg["initial_cash"] > 0, "initial_cash 必须大于 0")
     for key, value in cfg["costs"].items():
         _check(key.startswith("_") or _number(value) and value >= 0, "costs.%s 不能为负" % key)

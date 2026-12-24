@@ -4,7 +4,7 @@ import json
 import sys
 from datetime import date, datetime
 
-from . import backtest, compare, config, engine, ibcheck, live, notify, report, strategy, update
+from . import backtest, compare, config, core, engine, ibcheck, live, notify, report, update
 from .data import demo, prices, sp500
 from .market import Stock
 from .screener import screen
@@ -62,6 +62,20 @@ def _day(text):
     raise argparse.ArgumentTypeError("日期要写成 YYYY-MM-DD，不是 %r" % text)
 
 
+def _rate(text):
+    value = float(text)
+    if not 0 <= value < 1:
+        raise argparse.ArgumentTypeError("税率写成 0 到 1 之间的小数，如 0.2")
+    return value
+
+
+def _bps(text):
+    value = float(text)
+    if not 0 <= value <= 1000:
+        raise argparse.ArgumentTypeError("滑点写成 0 到 1000 之间的 bp 数")
+    return value
+
+
 def cmd_init(args, cfg, store):
     path = config.home() / "config.json"
     if path.exists():
@@ -117,14 +131,45 @@ def cmd_backtest(args, cfg, store, report_name="backtest.html"):
         print("  按卖出原因：")
         for line in report.text_table(table):
             print("  " + line)
+    extra = _extras(args, cfg, stocks, bench, result)
+    for line in extra:
+        print("  " + line)
     out = config.home() / report_name
     out.write_text(report.html_report(
         "回测报告", result["stats"], result["account"]["trades"], result["account"]["equity"],
         result["benchmark"], result["benchmark_stats"],
-        pool_notes(store, cfg, stocks, days, full=True) + caveats), encoding="utf-8")
+        extra + pool_notes(store, cfg, stocks, days, full=True) + caveats), encoding="utf-8")
     for note in pool_notes(store, cfg, stocks, days) + caveats:
         print("  注意：" + note)
     print("报告：%s" % out)
+
+
+def _percent(stats):
+    return "年化 %s / 最大回撤 %s / 夏普 %s" % (
+        report.fmt(stats.get("cagr"), "pct"), report.fmt(stats.get("max_drawdown"), "pct"),
+        report.fmt(stats.get("sharpe"), "num"))
+
+
+def _extras(args, cfg, stocks, bench, result):
+    """--cash-interest / --tax / --cost-bps：另外列出，上面的默认口径不动。"""
+    out = []
+    interest, tax = getattr(args, "cash_interest", False), getattr(args, "tax", None)
+    if interest or tax:
+        rates = []
+        if interest:
+            cache = config.home() / "core_cache"
+            cache.mkdir(exist_ok=True)
+            rates = core.load(cache, core.BILL)
+        ours, theirs = backtest.adjusted(result, rates, tax or 0.0)
+        label = "+".join((["现金按 3 个月国库券计息"] if interest else []) +
+                         (["资本利得税 %.0f%%" % (tax * 100)] if tax else []))
+        out.append("%s：策略 %s；基准 %s" % (label, _percent(ours), _percent(theirs)))
+    for bps in getattr(args, "cost_bps", None) or []:
+        changed = config.merge(cfg, {"costs": {"slippage_bps": bps}})
+        rerun = backtest.run({k: v.fresh() for k, v in stocks.items()}, bench.fresh(), changed,
+                             args.start, args.end)
+        out.append("单边滑点 %g bp：策略 %s" % (bps, _percent(rerun["stats"])))
+    return out
 
 
 def cmd_compare(args, cfg, store):
@@ -219,6 +264,9 @@ def cmd_weekly(args, cfg, store):
             cmd_update(argparse.Namespace(years=args.years, no_fundamentals=args.no_fundamentals),
                        cfg, store)
         plan_id, asof, actions, account, stocks, alerts = build_plan(cfg, store, args.broker)
+        if cfg["core"]["weekly"] and not args.no_update:
+            problem = refresh_core(cfg, store)
+            alerts += [problem] if problem else []
     except Exception as exc:  # 不管什么错，定时任务没出计划都要让人知道
         _notify(cfg, notify.message([], problem=str(exc), detail=cfg["notify"]["detail"]))
         raise
@@ -229,9 +277,18 @@ def cmd_weekly(args, cfg, store):
     out.write_text(report.weekly_html({
         "asof": asof, "alerts": alerts, "positions": positions,
         "actions": [live.describe(a) for a in actions],
+        "core": core_lines(cfg, store),
         "stats": backtest.stats(account["equity"], account["trades"])}), encoding="utf-8")
     print("周报：%s" % out)
     _notify(cfg, notify.message(actions, bool(store.get("halt")), detail=cfg["notify"]["detail"]))
+
+
+def core_lines(cfg, store):
+    """上次算好的核心仓建议；关掉了或还没算过就是空的。"""
+    snap = store.get("core")
+    if not cfg["core"]["weekly"] or not snap:
+        return []
+    return ["数据截至 %s" % snap["asof"]] + core.lines(snap, cfg["core"]["value"])
 
 
 def _notify(cfg, text):
@@ -372,25 +429,33 @@ def cmd_note(args, cfg, store):
     store.put("paper", account)
 
 
-CORE = {"us": "SPY", "intl": "EFA", "bond": "IEF", "cash": "BIL"}
-
-
 def cmd_core(args, cfg, store):
     """核心仓本月目标比例。只显示，不下单，也不进个股账户。"""
-    assets = {k: Stock(s, prices.fetch_yahoo(s, 3)[0]) for k, s in CORE.items()}
-    asof = args.date or min(a.dates[-1] for a in assets.values())
-    sleeves = strategy.core_sleeves(assets, asof)
-    if sleeves is None:
-        raise ValueError("行情不够算出 %s 的信号" % asof)
-    month_end = min(a.frame("M")[0][a.last_closed("M", asof)] for a in assets.values())
-    print("按 %s 月末收盘（下次看：下个月末之后）" % month_end)
-    for name, key in sleeves:
-        print("  %s → %s" % (name, CORE[key]))
-    print("目标比例：")
-    for key, weight in sorted(strategy.core_weights(assets, asof).items(), key=lambda x: -x[1]):
-        money = "" if args.value is None else "  约 %s" % format(round(args.value * weight), ",")
-        print("  %s %.0f%%%s" % (CORE[key], weight * 100, money))
-    print("这份清单没有止损，靠每月换仓控制风险；历史最大回撤约 25%，牛市里会落后 SPY。")
+    if args.history:
+        print("长历史（单边 5bp，未计税；夏普按超过现金的部分算）：")
+        for label, rows in core.history(config.home() / "core_cache"):
+            print("  " + label)
+            table = [["规则", "年化", "最大回撤", "夏普", "最长套牢(年)"]] + [
+                [name, "%.1f%%" % (c * 100), "%.1f%%" % (d * 100), "%.2f" % sh, "%.1f" % u]
+                for name, (c, d, sh, u) in rows]
+            for line in report.text_table(table):
+                print("  " + line)
+        print("核心仓的组合是看过结果后挑的，没有样本外证明。")
+        return
+    snap = core.snapshot(core.fetch(), date.today(), args.date)
+    if not args.date:
+        store.put("core", snap)
+    value = args.value if args.value is not None else cfg["core"]["value"]
+    for line in core.lines(snap, value):
+        print(line)
+
+
+def refresh_core(cfg, store):
+    """周报顺带更新核心仓建议。失败只提醒，不影响个股计划。返回提醒文字或 None。"""
+    try:
+        store.put("core", core.snapshot(core.fetch(), date.today()))
+    except Exception as exc:  # 网络、限流、数据问题都一样处理
+        return "核心仓建议没更新（%s）。" % exc
 
 
 def cmd_demo(args, cfg, _store):
@@ -417,6 +482,7 @@ def build_parser():
     p = add("core", cmd_core, "核心仓（指数防守配置）本月目标比例，只看不下单")
     p.add_argument("--date", type=_day)
     p.add_argument("--value", type=float, help="核心仓金额，换算成各标的金额")
+    p.add_argument("--history", action="store_true", help="长历史回测（首次要下载约 30 年数据）")
     add("demo", cmd_demo, "离线演示：筛选 + 回测")
     p = add("update", cmd_update, "拉取行情和财报")
     p.add_argument("--years", type=int, default=10)
@@ -429,6 +495,9 @@ def build_parser():
     p = add("backtest", cmd_backtest, "回测")
     p.add_argument("--start", type=_day)
     p.add_argument("--end", type=_day)
+    p.add_argument("--cash-interest", action="store_true", help="另算一份：空仓现金按国库券计息")
+    p.add_argument("--tax", type=_rate, help="另算一份：按这个税率（如 0.2）扣资本利得税")
+    p.add_argument("--cost-bps", type=_bps, action="append", help="另用这个滑点重跑；可重复给")
     p = add("compare", cmd_compare, "多套规则对比；--split 做样本外检验")
     p.add_argument("--start", type=_day)
     p.add_argument("--end", type=_day)

@@ -114,6 +114,9 @@ def ib_account(store, broker, stocks, benchmark, cfg):
         if symbol in stocks and _looks_stopped(store, stocks[symbol], local["positions"][symbol],
                                                last, asof):
             local["cooldown"][symbol] = engine.later(asof, cfg["risk"]["reentry_days"])
+    # 连亏缩仓要看已平仓交易；IB 账户的交易只能从攒下的成交里配对出来。
+    fills = store.get("ib_fills", {}).values()
+    local["trades"] = by_exit(fill_trades(fills, cfg["risk"]["stop_pct"])[0])
     curve = [p for p in local["equity"] if p[0] < asof]
     local.update(cash=cash, positions=held, asof=asof, equity=curve + [[asof, value]],
                  pending=broker.pending_buys())
@@ -169,6 +172,18 @@ def fill_trades(fills, stop_pct):
         if left > 1e-9:
             unmatched[f["symbol"]] = unmatched.get(f["symbol"], 0) + left
     return trades, unmatched
+
+
+def by_exit(trades):
+    """同一只股票同一天分几笔卖出算一笔交易，和回测“一次离场记一笔”同一口径。"""
+    out = {}
+    for t in trades:
+        key = (t["symbol"], t["exit_date"])
+        if key in out:
+            out[key]["pnl"] += t["pnl"]
+        else:
+            out[key] = dict(t)
+    return list(out.values())
 
 
 def halt(store, cfg, reason, day):

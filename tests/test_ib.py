@@ -317,6 +317,20 @@ class Account(unittest.TestCase):
         self.assertEqual(self.account([{"symbol": "Y", "qty": 1, "limit": 100.0}])["pending"],
                          [{"symbol": "Y", "qty": 1, "limit": 100.0}])
 
+    def test_loss_streak_sees_ib_trades(self):
+        """IB 账户的已平仓交易要能让连亏缩仓生效；一次离场分几笔成交只算一笔。"""
+        def fill(i, side, qty, price, day):
+            return {"id": "%s.01" % i, "symbol": "Y", "side": side, "qty": qty, "price": price,
+                    "fee": 0, "time": day + "T15:00:00"}
+
+        live.record_fills(self.store, [fill("a", "BUY", 10, 100, "2024-01-02"),
+                                       fill("b", "SELL", 4, 90, "2024-01-03"),
+                                       fill("c", "SELL", 6, 90, "2024-01-03")])
+        account = self.account()
+        self.assertEqual([t["pnl"] for t in account["trades"]], [-100])
+        self.assertEqual(engine.size_factor(account, 10000, {"loss_streak": 1}), 0.5)
+        self.assertEqual(engine.size_factor(account, 10000, {"loss_streak": 2}), 1.0)
+
     def test_corrected_execution_replaces_the_original(self):
         fill = lambda i, price: {"id": i, "price": price}
         live.record_fills(self.store, [fill("00a.01.01", 1), fill("00b.01.01", 2)])

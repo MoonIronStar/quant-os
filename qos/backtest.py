@@ -1,5 +1,6 @@
 """回测与绩效。"""
 import math
+from bisect import bisect_right
 from datetime import date
 
 from . import engine
@@ -10,11 +11,12 @@ def run(stocks, benchmark, cfg, start=None, end=None):
     if len(days) < 2:
         raise ValueError("区间内没有足够行情")
     account = engine.new_account(cfg["initial_cash"])
-    invested = 0.0
+    invested, idle = 0.0, []
     for day in days:
         engine.step(account, stocks, day, cfg)
         value = account["equity"][-1][1]
         invested += 1 - account["cash"] / value
+        idle.append(account["cash"] / value)
         account["orders"] = engine.decide(account, stocks, benchmark, day, cfg)
     base = benchmark.close(days[0])
     bench = [[d, cfg["initial_cash"] * benchmark.close(d) / base] for d in days]
@@ -22,7 +24,42 @@ def run(stocks, benchmark, cfg, start=None, end=None):
     ours["exposure"] = invested / len(days)  # 每天收盘持仓市值占净值的比例，取平均
     theirs = stats(bench, [])
     theirs["exposure"] = 1.0
-    return {"account": account, "benchmark": bench, "stats": ours, "benchmark_stats": theirs}
+    unrealized = sum(p["qty"] * (stocks[s].close(days[-1]) - p["entry"]) - p["fee"]
+                     for s, p in account["positions"].items())
+    return {"account": account, "benchmark": bench, "stats": ours, "benchmark_stats": theirs,
+            "idle": idle, "unrealized": unrealized}
+
+
+def adjusted(result, rates=(), tax=0.0):
+    """在回测结果上补现金利息和资本利得税，返回 (策略指标, 基准指标)。买卖本身不变。
+
+    rates：[(日期, 年化百分数)]，空仓现金按前一天的利率计息，负利率按 0。
+    tax：税率（0~1）。策略按自然年对已实现盈利和利息征税，亏损可结转；期末浮盈按清仓算。
+    基准只在期末清仓时交一次税。股息税、洗售规则都没算。
+    """
+    curve, idle = result["account"]["equity"], result["idle"]
+    keys = [d for d, _ in rates]
+    gains = {}
+    for t in result["account"]["trades"]:
+        gains[t["exit_date"][:4]] = gains.get(t["exit_date"][:4], 0.0) + t["pnl"]
+    factor, carry, out = 1.0, 0.0, []
+    for i, (day, value) in enumerate(curve):
+        if i and keys:
+            prev_day, prev = curve[i - 1]
+            k = bisect_right(keys, prev_day) - 1
+            interest = idle[i - 1] * prev * max(0.0, rates[k][1] if k >= 0 else 0.0) / 100 / 252
+            factor *= 1 + interest / value
+            gains[day[:4]] = gains.get(day[:4], 0.0) + interest
+        last = i == len(curve) - 1
+        if tax and (last or curve[i + 1][0][:4] != day[:4]):
+            taxable = gains.get(day[:4], 0.0) + (result["unrealized"] if last else 0.0) - carry
+            carry = max(0.0, -taxable)
+            factor *= 1 - tax * max(0.0, taxable) / value
+        out.append([day, value * factor])
+    bench = [list(p) for p in result["benchmark"]]
+    if tax:
+        bench[-1][1] -= tax * max(0.0, bench[-1][1] - bench[0][1])
+    return stats(out, []), stats(bench, [])
 
 
 def yearly(curve):
