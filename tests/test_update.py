@@ -78,6 +78,7 @@ class Http(unittest.TestCase):
 class Resume(unittest.TestCase):
     def setUp(self):
         self.store = Store(":memory:")
+        self.addCleanup(self.store.close)
         self.calls, self.broken, self.day = [], {}, "2024-01-03"
         self.addCleanup(self.store.db.close)
 
