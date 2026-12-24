@@ -149,6 +149,16 @@ class Cli(unittest.TestCase):
             code, text = self.run_cli(*argv)
             self.assertEqual(code, 0, text)
 
+    def test_backtest_extras_leave_the_default_numbers_alone(self):
+        plain = self.run_cli("backtest")[1]
+        code, text = self.run_cli("backtest", "--tax", "0.2", "--cost-bps", "5", "--cost-bps", "50")
+        self.assertEqual(code, 0, text)
+        self.assertTrue(text.startswith(plain.split("  分年收益")[0]))
+        self.assertIn("资本利得税 20%", text)
+        self.assertIn("单边滑点 50 bp", text)
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            cli.build_parser().parse_args(["backtest", "--tax", "20"])
+
     def test_weekly_failure_still_notifies(self):
         with mock.patch.object(cli, "_notify") as sent, \
                 mock.patch.object(cli, "build_plan", side_effect=ValueError("坏了")):

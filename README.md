@@ -59,6 +59,16 @@ python3 -m qos compare --start 2018-01-01 --split 2022-01-01   # 多套规则：
 - `--split 日期`：之前的数据按夏普（`--pick cagr` 改按年化）挑规则，之后的数据检验。给多个日期就是滚动验证。
 - `--variants 文件.json`：换成自己的候选 `{"名字": {"strategy": …, "regime": …, "screen": …, "risk": …}}`。`risk` 只能开关 `atr_multiple`、`max_per_industry`、`earnings_blackout_days` 这三个“只会更严”的选项；止损、仓位、熔断和成本不能在这里改。
 
+## 让回测更诚实
+
+默认回测不给空仓现金利息、不算税。想看影响，另算一份（默认数字不变）：
+
+```bash
+python3 -m qos backtest --start 2018-01-01 --cash-interest --tax 0.2 --cost-bps 15 --cost-bps 30
+```
+
+税按自然年对已实现盈利和利息征收、亏损可结转、期末浮盈按清仓算；基准只在期末交一次。股息税和洗售规则没算。`--cash-interest` 首次要下载国库券利率。
+
 ## 每周例行（建议周末做）
 
 ```bash

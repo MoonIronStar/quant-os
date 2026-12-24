@@ -62,6 +62,20 @@ def _day(text):
     raise argparse.ArgumentTypeError("日期要写成 YYYY-MM-DD，不是 %r" % text)
 
 
+def _rate(text):
+    value = float(text)
+    if not 0 <= value < 1:
+        raise argparse.ArgumentTypeError("税率写成 0 到 1 之间的小数，如 0.2")
+    return value
+
+
+def _bps(text):
+    value = float(text)
+    if not 0 <= value <= 1000:
+        raise argparse.ArgumentTypeError("滑点写成 0 到 1000 之间的 bp 数")
+    return value
+
+
 def cmd_init(args, cfg, store):
     path = config.home() / "config.json"
     if path.exists():
@@ -117,14 +131,45 @@ def cmd_backtest(args, cfg, store, report_name="backtest.html"):
         print("  按卖出原因：")
         for line in report.text_table(table):
             print("  " + line)
+    extra = _extras(args, cfg, stocks, bench, result)
+    for line in extra:
+        print("  " + line)
     out = config.home() / report_name
     out.write_text(report.html_report(
         "回测报告", result["stats"], result["account"]["trades"], result["account"]["equity"],
         result["benchmark"], result["benchmark_stats"],
-        pool_notes(store, cfg, stocks, days, full=True) + caveats), encoding="utf-8")
+        extra + pool_notes(store, cfg, stocks, days, full=True) + caveats), encoding="utf-8")
     for note in pool_notes(store, cfg, stocks, days) + caveats:
         print("  注意：" + note)
     print("报告：%s" % out)
+
+
+def _percent(stats):
+    return "年化 %s / 最大回撤 %s / 夏普 %s" % (
+        report.fmt(stats.get("cagr"), "pct"), report.fmt(stats.get("max_drawdown"), "pct"),
+        report.fmt(stats.get("sharpe"), "num"))
+
+
+def _extras(args, cfg, stocks, bench, result):
+    """--cash-interest / --tax / --cost-bps：另外列出，上面的默认口径不动。"""
+    out = []
+    interest, tax = getattr(args, "cash_interest", False), getattr(args, "tax", None)
+    if interest or tax:
+        rates = []
+        if interest:
+            cache = config.home() / "core_cache"
+            cache.mkdir(exist_ok=True)
+            rates = core.load(cache, core.BILL)
+        ours, theirs = backtest.adjusted(result, rates, tax or 0.0)
+        label = "+".join((["现金按 3 个月国库券计息"] if interest else []) +
+                         (["资本利得税 %.0f%%" % (tax * 100)] if tax else []))
+        out.append("%s：策略 %s；基准 %s" % (label, _percent(ours), _percent(theirs)))
+    for bps in getattr(args, "cost_bps", None) or []:
+        changed = config.merge(cfg, {"costs": {"slippage_bps": bps}})
+        rerun = backtest.run({k: v.fresh() for k, v in stocks.items()}, bench.fresh(), changed,
+                             args.start, args.end)
+        out.append("单边滑点 %g bp：策略 %s" % (bps, _percent(rerun["stats"])))
+    return out
 
 
 def cmd_compare(args, cfg, store):
@@ -450,6 +495,9 @@ def build_parser():
     p = add("backtest", cmd_backtest, "回测")
     p.add_argument("--start", type=_day)
     p.add_argument("--end", type=_day)
+    p.add_argument("--cash-interest", action="store_true", help="另算一份：空仓现金按国库券计息")
+    p.add_argument("--tax", type=_rate, help="另算一份：按这个税率（如 0.2）扣资本利得税")
+    p.add_argument("--cost-bps", type=_bps, action="append", help="另用这个滑点重跑；可重复给")
     p = add("compare", cmd_compare, "多套规则对比；--split 做样本外检验")
     p.add_argument("--start", type=_day)
     p.add_argument("--end", type=_day)
