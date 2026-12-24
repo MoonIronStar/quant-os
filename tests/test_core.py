@@ -34,7 +34,9 @@ def demo_market():
     store = Store(":memory:")
     demo.load(store)
     make = lambda s: Stock(s, store.bars(s), store.facts(s))
-    return {s: make(s) for s in demo.SYMBOLS}, make("SPY")
+    out = {s: make(s) for s in demo.SYMBOLS}, make("SPY")
+    store.close()  # 数据已经读进内存；不关的话会在别的线程里被回收
+    return out
 
 
 def demo_cfg():
