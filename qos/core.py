@@ -16,6 +16,7 @@ US, INTL, BOND, BILL = "VFINX", "VGTSX", "VFITX", "^IRX"
 SYMBOL = {"us": US, "intl": INTL, "bond": BOND, "cash": "CASH"}
 COST = 0.0005  # 换手单边 5bp
 MAX_AGE_DAYS = 4
+STALE_DAYS = 35  # 长历史缓存超过这么久就重下
 PERIODS = [("全部 1997-07 起", "1997-06-30", "9999"), ("1997-2009", "1997-06-30", "2009-12-31"),
            ("2010-2021", "2009-12-31", "2021-12-31"), ("2022 起", "2021-12-31", "9999")]
 NOTE = "没有止损，靠每月换仓控制风险；历史最大回撤约 25%，2010 年以后落后于只持有 SPY。"
@@ -65,18 +66,37 @@ def lines(snap, value=None):
 
 # ---- 长历史 ----
 
-def load(cache, symbol):
-    """[(日期, 复权价或利率)]，缓存在 cache 目录里；删掉文件就重新下载。"""
-    path = Path(cache) / (symbol.strip("^") + ".csv")
-    if not path.exists():
-        rows = prices.fetch_rate(symbol) if symbol == BILL else \
-            [(b.date, b.adj) for b in prices.fetch_yahoo(symbol, 45)[0]]
-        if not rows:
-            raise ValueError("%s 没有行情" % symbol)
-        with open(path, "w", newline="") as fh:
-            csv.writer(fh).writerows(rows)
+def _read(path):
     with open(path, newline="") as fh:
         return [(d, float(v)) for d, v in csv.reader(fh)]
+
+
+def _download(symbol):
+    rows = prices.fetch_rate(symbol) if symbol == BILL else \
+        [(b.date, b.adj) for b in prices.fetch_yahoo(symbol, 45)[0]]
+    if not rows:
+        raise ValueError("%s 没有行情" % symbol)
+    return rows
+
+
+def load(cache, symbol, today=None):
+    """[(日期, 复权价或利率)]，缓存在 cache 目录里。
+
+    给了 today 且缓存落后超过 STALE_DAYS 天就重新下载；下载失败继续用旧缓存。
+    """
+    path = Path(cache) / (symbol.strip("^") + ".csv")
+    old = _read(path) if path.exists() else None
+    if old and not (today and (today - date.fromisoformat(old[-1][0])).days > STALE_DAYS):
+        return old
+    try:
+        rows = _download(symbol)
+    except (OSError, ValueError):
+        if old:
+            return old
+        raise
+    with open(path, "w", newline="") as fh:
+        csv.writer(fh).writerows(rows)
+    return _read(path)
 
 
 class Market:
@@ -165,10 +185,10 @@ def stats(curve):
             mean / sd * math.sqrt(252) if sd else 0.0, longest / 252)
 
 
-def history(cache):
-    """[(区间名, [(规则名, stats)])]：核心仓对只持有标普 500。"""
+def history(cache, today=None):
+    """(数据最后一天, [(区间名, [(规则名, stats)])])：核心仓对只持有标普 500。"""
     Path(cache).mkdir(parents=True, exist_ok=True)
-    m = Market({s: load(cache, s) for s in (US, INTL, BOND, BILL)})
+    m = Market({s: load(cache, s, today) for s in (US, INTL, BOND, BILL)})
     runs = [(name, simulate(m, rule, False, PERIODS[0][1])[0])
             for name, rule in (("核心仓", thirds), ("只持有标普500", hold))]
     out = []
@@ -177,4 +197,4 @@ def history(cache):
                 if len([x for x in curve if a <= x[0] <= b]) > 1]
         if rows:
             out.append((label, rows))
-    return out
+    return m.days[-1], out
