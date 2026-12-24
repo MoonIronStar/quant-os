@@ -94,6 +94,13 @@ class Core(unittest.TestCase):
     def test_short_history_gives_nothing(self):
         self.assertIsNone(strategy.core_weights(self.assets(1.02, 1.01), "2023-06-15"))
 
+    def test_missing_month_or_stale_asset_gives_nothing(self):
+        full = self.assets(1.02, 1.01)
+        gap = dict(full, intl=Stock("X", [b for b in full["intl"].bars if b.date != "2023-08-28"]))
+        stale = dict(full, bond=Stock("X", full["bond"].bars[:11]))
+        self.assertIsNone(strategy.core_weights(gap, self.ASOF))
+        self.assertIsNone(strategy.core_weights(stale, self.ASOF))
+
     def test_no_lookahead(self):
         full = self.assets(1.02, 1.01)
         crashed = dict(full, us=trend(*[100 * 1.02 ** i for i in range(14)], 1.0))
