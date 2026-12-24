@@ -79,12 +79,23 @@ class History(unittest.TestCase):
                 (Path(tmp) / (symbol.strip("^") + ".csv")).write_text(
                     "".join("%s,%r\n" % r for r in rows))
             with mock.patch("qos.data.http.fetch", side_effect=AssertionError("不该联网")):
-                out = core.history(tmp)
+                last, out = core.history(tmp)
+        self.assertEqual(last, "2000-06-30")
         label, rows = out[0]
         self.assertEqual([name for name, _ in rows], ["核心仓", "只持有标普500"])
         cagr, drawdown = rows[1][1][0], rows[1][1][1]
         self.assertAlmostEqual(cagr, 1.0004 ** 252 - 1, places=3)
         self.assertEqual(drawdown, 0)
+
+    def test_stale_cache_is_refreshed_but_kept_when_offline(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / "IRX.csv").write_text("2020-01-02,1.5\n")
+            with mock.patch("qos.data.prices.fetch_rate", side_effect=OSError("断网")):
+                self.assertEqual(core.load(tmp, core.BILL, date(2021, 1, 1)), [("2020-01-02", 1.5)])
+            with mock.patch("qos.data.prices.fetch_rate", return_value=[("2020-12-31", 0.1)]) as got:
+                self.assertEqual(core.load(tmp, core.BILL, date(2020, 1, 20)), [("2020-01-02", 1.5)])
+                got.assert_not_called()
+                self.assertEqual(core.load(tmp, core.BILL, date(2021, 1, 1)), [("2020-12-31", 0.1)])
 
     def test_signals_do_not_see_the_future(self):
         data = series()

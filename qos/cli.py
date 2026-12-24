@@ -159,7 +159,8 @@ def _extras(args, cfg, stocks, bench, result):
         if interest:
             cache = config.home() / "core_cache"
             cache.mkdir(exist_ok=True)
-            rates = core.load(cache, core.BILL)
+            rates = core.load(cache, core.BILL, date.today())
+            out.append("利率数据到 %s。" % rates[-1][0])
         ours, theirs = backtest.adjusted(result, rates, tax or 0.0)
         label = "+".join((["现金按 3 个月国库券计息"] if interest else []) +
                          (["资本利得税 %.0f%%" % (tax * 100)] if tax else []))
@@ -432,8 +433,9 @@ def cmd_note(args, cfg, store):
 def cmd_core(args, cfg, store):
     """核心仓本月目标比例。只显示，不下单，也不进个股账户。"""
     if args.history:
-        print("长历史（单边 5bp，未计税；夏普按超过现金的部分算）：")
-        for label, rows in core.history(config.home() / "core_cache"):
+        last, periods = core.history(config.home() / "core_cache", date.today())
+        print("长历史（数据到 %s；单边 5bp，未计税；夏普按超过现金的部分算）：" % last)
+        for label, rows in periods:
             print("  " + label)
             table = [["规则", "年化", "最大回撤", "夏普", "最长套牢(年)"]] + [
                 [name, "%.1f%%" % (c * 100), "%.1f%%" % (d * 100), "%.2f" % sh, "%.1f" % u]
