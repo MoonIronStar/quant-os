@@ -54,6 +54,16 @@ def parse_yahoo(payload, now, meta=None):
     return bars, sorted(splits)
 
 
+def fetch_rate(symbol="^IRX"):
+    """利率指数（百分数）[(日期, 值)]。利率可以是 0 或负的，不能走价格解析。"""
+    url = URL % (urllib.parse.quote(symbol), "period1=473385600&period2=4102444800&interval=1d")
+    body, _ = http.fetch(urllib.request.Request(url, headers={"User-Agent": "quant-os"}), gap=GAP)
+    data = json.loads(body)["chart"]["result"][0]
+    return [(datetime.fromtimestamp(t, timezone.utc).date().isoformat(), c)
+            for t, c in zip(data["timestamp"], data["indicators"]["quote"][0]["close"])
+            if c is not None]
+
+
 def load_csv(path):
     """列：date,open,high,low,close,volume[,adj]。日期 YYYY-MM-DD，价格要大于 0。"""
     bars = []

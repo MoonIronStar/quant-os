@@ -52,6 +52,11 @@ class App:
         out.append(report.html_table(rows) if len(rows) > 1 else "<p>空仓。</p>")
         stats = report.stats_lines(backtest.stats(account["equity"], account["trades"]))
         out.append("<ul>%s</ul>" % "".join("<li>%s</li>" % html.escape(x) for x in stats))
+        from . import cli
+        core = cli.core_lines(self.cfg, store)
+        if core:
+            out.append("<h2>核心仓（只看不下单）</h2>%s" % "".join(
+                "<div>%s</div>" % html.escape(x) for x in core))
         out.append("<h2>计划</h2>" + self._form("plan", "", "按现有数据出一份模拟盘计划"))
         out.append(self._pending(store))
         if halted:

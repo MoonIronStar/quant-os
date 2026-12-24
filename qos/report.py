@@ -211,6 +211,7 @@ def weekly_html(view):
          fmt(1 - p["stop"] / p["price"], "pct")] for p in view["positions"]]
     actions = "".join("<li>%s</li>" % html.escape(a) for a in view["actions"])
     stats = "".join("<li>%s</li>" % html.escape(x) for x in stats_lines(view["stats"]))
+    core = "".join("<div>%s</div>" % html.escape(x) for x in view.get("core") or [])
     return """<!doctype html><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1"><title>周报 %s</title>
 <style>body{font:15px system-ui;max-width:720px;margin:16px auto;padding:0 8px}
@@ -218,10 +219,11 @@ table{border-collapse:collapse;display:block;overflow-x:auto;font-size:12px}td,t
 border-bottom:1px solid #8884;text-align:right;white-space:nowrap}
 .alert{border:2px solid #d97706;padding:8px}@media(prefers-color-scheme:dark){
 body{background:#111;color:#eee}}</style>
-<h1>周报 · %s 收盘</h1>%s%s%s%s%s
+<h1>周报 · %s 收盘</h1>%s%s%s%s%s%s
 <p>这一页只读。下单在命令行里确认。</p>""" % (
         view["asof"], view["asof"], alerts,
         section("本周计划", "<ul>%s</ul>" % actions if actions else "", "今天什么都不做。"),
         section("持仓", html_table(holdings) if view["positions"] else "", "空仓。"),
         section("成绩", "<ul>%s</ul>" % stats if stats else "", "还没有记录。"),
-        section("按卖出原因", html_table(reason_table(view["stats"]))))
+        section("按卖出原因", html_table(reason_table(view["stats"]))),
+        section("核心仓（只看不下单）", core) if core else "")
